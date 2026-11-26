@@ -1,26 +1,17 @@
 """
-Keeps network validators exact across the builders onboarding at the Glamsterdam fork.
+Builders onboarding at the Glamsterdam fork.
 
-Before the fork, a deposit with builder withdrawal credentials (0xB0) takes a validator index
-only if the consensus layer processes it before the fork. If it is still pending at the fork,
-it is onboarded as a builder instead, see `onboard_builders_from_pending_deposits`
-in the Gloas fork spec. Until then, the index of every validator queued after it is unknown.
+A 0xB0 deposit still pending at the fork becomes a builder, not a validator
+(`onboard_builders_from_pending_deposits` in the Gloas fork spec),
+so until the fork the next validator index is unknown.
 
-- Before the fork, valid 0xB0 deposits are saved as builder deposits
-  instead of network validators, see `process_network_validator_events`.
-  Validator approvals are blocked from the first builder deposit.
-- At the fork, builder deposits that became validators are moved to network validators,
-  the rest are dropped. Network validators saved by operator versions without
-  the builder deposits filter may contain builders onboarded at the fork, those are removed.
-  Then validator approvals are enabled again.
+- Before the fork: 0xB0 deposits are saved as builder deposits, approvals are blocked.
+- At the fork: builder deposits that became validators are added to network validators,
+  builders saved as validators by older operator versions are removed, approvals are enabled.
 
-Removing the onboarded builders needs the beacon state of the fork slot, which a checkpoint-synced
-consensus node may not have. Network validators scanned with the builder deposits filter
-from the start contain no such builders, they are marked with the filter marker,
-see `mark_fresh_network_validators`. If the fork state is unavailable:
-- with the marker, nothing is removed;
-- without the marker, the network validators are dropped and rescanned from genesis
-  with the filter, which gives the same result. An archive consensus endpoint avoids the rescan.
+Removal needs the fork slot state. If it is unavailable, a database scanned with the filter
+from the start (see `mark_fresh_network_validators`) has nothing to remove,
+an older one is rescanned from genesis.
 """
 
 import logging
