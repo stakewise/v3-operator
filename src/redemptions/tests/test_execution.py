@@ -251,24 +251,13 @@ class TestTxRedeemSubVaultsAssets:
             result = await tx_redeem_sub_vaults_assets(META_VAULT, Web3.to_wei(1, 'ether'))
         assert result == BlockNumber(123)
         mocks['redeem_fn'].assert_called_once_with(META_VAULT, Web3.to_wei(1, 'ether'))
+        mocks['transact_checked'].assert_awaited_once()
+        assert mocks['transact_checked'].await_args.kwargs['contract'] is mocks['redeemer']
 
-    async def test_unconfirmed_returns_none(self) -> None:
+    async def test_failure_returns_none(self) -> None:
         with _mock_tx_redeem_sub_vaults_assets(tx_status=0):
             result = await tx_redeem_sub_vaults_assets(META_VAULT, Web3.to_wei(1, 'ether'))
         assert result is None
-
-    async def test_send_failure_returns_none(self) -> None:
-        with _mock_tx_redeem_sub_vaults_assets(send_exception=Exception('boom')):
-            result = await tx_redeem_sub_vaults_assets(META_VAULT, Web3.to_wei(1, 'ether'))
-        assert result is None
-
-    async def test_custom_error_returns_none(self) -> None:
-        with _mock_tx_redeem_sub_vaults_assets(
-            send_exception=ContractCustomError('0x1234abcd', data='0x1234abcd')
-        ) as mocks:
-            result = await tx_redeem_sub_vaults_assets(META_VAULT, Web3.to_wei(1, 'ether'))
-        assert result is None
-        mocks['redeemer'].decode_custom_error.assert_called_once_with('0x1234abcd')
 
 
 # --- Helpers ---
@@ -297,10 +286,9 @@ def _mock_update_meta_vaults_state(
 
 
 @contextmanager
-def _mock_tx_redeem_sub_vaults_assets(
-    tx_status: int = 1,
-    send_exception: BaseException | None = None,
-) -> Iterator[dict[str, MagicMock]]:
+def _mock_tx_redeem_sub_vaults_assets(tx_status: int = 1) -> Iterator[dict[str, MagicMock]]:
+    """``tx_status=0`` models transact_checked returning no receipt
+    (revert, send failure or unconfirmed tx)."""
     tx_receipt = (
         {
             'status': 1,
@@ -311,19 +299,18 @@ def _mock_tx_redeem_sub_vaults_assets(
         else None
     )
     mock_redeemer = MagicMock()
-    mock_redeemer.decode_custom_error = MagicMock(return_value='SomeError')
     redeem_fn = mock_redeemer.contract.functions.redeemSubVaultsAssets
-    mock_tx_manager = MagicMock()
-    if send_exception is not None:
-        mock_tx_manager.transact = AsyncMock(side_effect=send_exception)
-    else:
-        mock_tx_manager.transact = AsyncMock(return_value=tx_receipt)
+    transact_checked = AsyncMock(return_value=tx_receipt)
 
     with (
         patch(f'{MODULE}.os_token_redeemer_contract', new=mock_redeemer),
-        patch(f'{MODULE}.tx_manager', new=mock_tx_manager),
+        patch(f'{MODULE}.transact_checked', new=transact_checked),
     ):
-        yield {'redeemer': mock_redeemer, 'redeem_fn': redeem_fn}
+        yield {
+            'redeemer': mock_redeemer,
+            'redeem_fn': redeem_fn,
+            'transact_checked': transact_checked,
+        }
 
 
 @contextmanager
