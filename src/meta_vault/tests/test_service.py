@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from eth_typing import BlockNumber, ChecksumAddress
 from sw_utils.tests import faker
+from web3 import Web3
+from web3.exceptions import ContractCustomError
 from web3.types import Wei
 
 from src.meta_vault.contracts import MetaVaultContract, SubVaultsRegistryContract
@@ -186,3 +188,79 @@ class TestDistributeMetaVaultRedemptionAssets:
                 vaults['sub_vault1']: Wei(60),
                 vaults['sub_vault2']: Wei(90),
             }
+
+    async def test_reverting_meta_vault_keeps_its_assets(
+        self, vaults: dict[str, ChecksumAddress]
+    ) -> None:
+        """A meta vault whose calculateSubVaultsRedemptions reverts is not split, and
+        the other meta vaults are still split.
+
+            meta_vault (meta)          redemptions 300   ✗ reverts with NotHarvested
+            │
+            └──► sub_vault1 (regular)
+
+            nested_meta_vault (meta)   redemptions 100
+            │
+            └── 100 ──► sub_vault2 (regular)
+        """
+        reverting, healthy = vaults['meta_vault'], vaults['nested_meta_vault']
+        not_harvested = ContractCustomError(
+            'NotHarvested', data=Web3.to_hex(Web3.keccak(text='NotHarvested()')[:4])
+        )
+
+        async def calculate_sub_vaults_redemptions_side_effect(
+            self: Any, assets: Wei, block_number: BlockNumber | None = None
+        ) -> list[SubVaultRedemption]:
+            if self.address == reverting:
+                raise not_harvested
+            return [SubVaultRedemption(vault=vaults['sub_vault2'], assets=assets)]
+
+        async def sub_vaults_registry_side_effect(self: Any) -> ChecksumAddress:
+            return self.address
+
+        with (
+            patch(
+                'src.meta_vault.service.is_meta_vault',
+                new=AsyncMock(side_effect=lambda addr: addr in {reverting, healthy}),
+            ),
+            patch.object(
+                MetaVaultContract,
+                'sub_vaults_registry',
+                new=sub_vaults_registry_side_effect,
+            ),
+            patch.object(
+                SubVaultsRegistryContract,
+                'calculate_sub_vaults_redemptions',
+                new=calculate_sub_vaults_redemptions_side_effect,
+            ),
+            patch('src.meta_vault.service.logger') as logger_mock,
+        ):
+            result = await distribute_meta_vault_redemption_assets(
+                {reverting: Wei(300), healthy: Wei(100)}
+            )
+
+        assert result == {
+            reverting: Wei(300),
+            healthy: Wei(100),
+            vaults['sub_vault2']: Wei(100),
+        }
+        logger_mock.warning.assert_called_once()
+        assert logger_mock.warning.call_args.args[1:] == (reverting, 'NotHarvested()')
+
+    async def test_rpc_error_raised(self, vaults: dict[str, ChecksumAddress]) -> None:
+        """Errors other than contract reverts are not swallowed."""
+        with (
+            patch('src.meta_vault.service.is_meta_vault', new=AsyncMock(return_value=True)),
+            patch.object(
+                MetaVaultContract,
+                'sub_vaults_registry',
+                return_value=faker.eth_address(),
+            ),
+            patch.object(
+                SubVaultsRegistryContract,
+                'calculate_sub_vaults_redemptions',
+                side_effect=ConnectionError('RPC is down'),
+            ),
+        ):
+            with pytest.raises(ConnectionError):
+                await distribute_meta_vault_redemption_assets({vaults['meta_vault']: Wei(300)})
