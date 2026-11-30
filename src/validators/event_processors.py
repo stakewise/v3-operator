@@ -19,7 +19,7 @@ from src.validators.database import (
     CheckpointCrud,
     NetworkValidatorCrud,
     VaultValidatorCrud,
-    transaction,
+    save_network_validators_with_checkpoint,
 )
 from src.validators.typings import NetworkValidator, VaultValidator
 
@@ -39,7 +39,7 @@ class NetworkValidatorsProcessor(EventProcessor):
 
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators = process_network_validator_events(events)
-        _save_network_validators(validators, to_block)
+        save_network_validators_with_checkpoint(validators, to_block)
 
 
 class NetworkValidatorsStartupProcessor(NetworkValidatorsProcessor):
@@ -47,7 +47,7 @@ class NetworkValidatorsStartupProcessor(NetworkValidatorsProcessor):
 
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators = process_network_validator_events_multiprocessing(events)
-        _save_network_validators(validators, to_block)
+        save_network_validators_with_checkpoint(validators, to_block)
 
 
 def process_network_validator_events_multiprocessing(
@@ -231,10 +231,3 @@ def _get_network_validators_from_block() -> BlockNumber:
         return settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
 
     return BlockNumber(last_validator.block_number + 1)
-
-
-def _save_network_validators(validators: list[NetworkValidator], to_block: BlockNumber) -> None:
-    """Saves validators and advances the checkpoint in one transaction."""
-    with transaction() as connection:
-        NetworkValidatorCrud(connection).save_network_validators(validators)
-        CheckpointCrud(connection).update_network_validators_checkpoint(to_block)

@@ -12,17 +12,6 @@ from src.validators.typings import NetworkValidator, VaultValidator
 logger = logging.getLogger(__name__)
 
 
-@contextmanager
-def transaction() -> Iterator[Connection]:
-    """
-    Commits on success and rolls back on error.
-    Pass the connection to the CRUD classes to run their queries in one transaction.
-    Opens a new connection, so it must not be nested.
-    """
-    with db_client.get_db_connection() as connection:
-        yield connection
-
-
 class _ConnectionCrud:
     """A CRUD that runs in the given transaction, or opens its own connection per query."""
 
@@ -221,3 +210,23 @@ class VaultValidatorCrud:
                         )
                         """
             )
+
+
+def save_network_validators_with_checkpoint(
+    validators: list[NetworkValidator], block_number: BlockNumber
+) -> None:
+    """Saves network validators and advances their checkpoint in one transaction."""
+    with transaction() as connection:
+        NetworkValidatorCrud(connection).save_network_validators(validators)
+        CheckpointCrud(connection).update_network_validators_checkpoint(block_number)
+
+
+@contextmanager
+def transaction() -> Iterator[Connection]:
+    """
+    Commits on success and rolls back on error.
+    Pass the connection to the CRUD classes to run their queries in one transaction.
+    Opens a new connection, so it must not be nested.
+    """
+    with db_client.get_db_connection() as connection:
+        yield connection
