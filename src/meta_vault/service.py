@@ -22,24 +22,82 @@ async def distribute_meta_vault_redemption_assets(
 
     Returns a mapping of vaults to redemption assets that contains leaf vaults,
     root meta vaults and all intermediary meta sub-vaults.
+
+    A meta vault can be reached more than once, when it:
+
+    - has its own redemptions and is a sub vault of another meta vault, or
+    - is a sub vault of several meta vaults.
+
+    The contract deducts the meta vault's withdrawable assets on every
+    calculateSubVaultsRedemptions call. To deduct them once, each meta vault is split:
+
+    - exactly once, with its total redemption assets;
+    - only after all its parent meta vaults have been split (top-down order).
     """
     result: defaultdict[ChecksumAddress, Wei] = defaultdict(lambda: Wei(0))
-    queue: deque[tuple[ChecksumAddress, Wei]] = deque(vault_to_redemption_assets.items())
-
-    while queue:
-        vault, assets = queue.popleft()
+    for vault, assets in vault_to_redemption_assets.items():
         result[vault] = Wei(result[vault] + assets)
-        if assets <= 0 or not await is_meta_vault(vault):
-            continue
-        sub_vaults_redemptions = await get_sub_vaults_redemptions(
-            meta_vault_address=vault,
-            assets_to_redeem=assets,
-            block_number=block_number,
-        )
-        for sub_vault_redemption in sub_vaults_redemptions:
-            queue.append((sub_vault_redemption.vault, sub_vault_redemption.assets))
+
+    registries, meta_vault_to_sub_vaults = await _get_meta_vaults_tree(
+        [vault for vault, assets in vault_to_redemption_assets.items() if assets > 0],
+        block_number=block_number,
+    )
+
+    # Split meta vaults top-down: a meta vault is ready once all its parents are split.
+    parents_left = {meta_vault: 0 for meta_vault in meta_vault_to_sub_vaults}
+    for sub_vaults in meta_vault_to_sub_vaults.values():
+        for sub_vault in sub_vaults:
+            if sub_vault in parents_left:
+                parents_left[sub_vault] += 1
+
+    ready = deque(meta_vault for meta_vault, count in parents_left.items() if count == 0)
+    while ready:
+        meta_vault = ready.popleft()
+        if result[meta_vault] > 0:
+            sub_vaults_redemptions = await registries[meta_vault].calculate_sub_vaults_redemptions(
+                result[meta_vault], block_number=block_number
+            )
+            for redemption in sub_vaults_redemptions:
+                result[redemption.vault] = Wei(result[redemption.vault] + redemption.assets)
+
+        for sub_vault in meta_vault_to_sub_vaults[meta_vault]:
+            if sub_vault in parents_left:
+                parents_left[sub_vault] -= 1
+                if parents_left[sub_vault] == 0:
+                    ready.append(sub_vault)
 
     return dict(result)
+
+
+async def _get_meta_vaults_tree(
+    vaults: list[ChecksumAddress],
+    block_number: BlockNumber | None = None,
+) -> tuple[
+    dict[ChecksumAddress, SubVaultsRegistryContract],
+    dict[ChecksumAddress, list[ChecksumAddress]],
+]:
+    """Find the meta vaults reachable from ``vaults`` through sub vaults.
+
+    Returns the sub vaults registry and the direct sub vaults of every such meta vault.
+    """
+    registries: dict[ChecksumAddress, SubVaultsRegistryContract] = {}
+    meta_vault_to_sub_vaults: dict[ChecksumAddress, list[ChecksumAddress]] = {}
+    seen: set[ChecksumAddress] = set()
+    queue: deque[ChecksumAddress] = deque(vaults)
+
+    while queue:
+        vault = queue.popleft()
+        if vault in seen:
+            continue
+        seen.add(vault)
+        if not await is_meta_vault(vault):
+            continue
+        sub_vaults_registry_address = await MetaVaultContract(vault).sub_vaults_registry()
+        registries[vault] = SubVaultsRegistryContract(sub_vaults_registry_address)
+        meta_vault_to_sub_vaults[vault] = await registries[vault].get_sub_vaults(block_number)
+        queue.extend(meta_vault_to_sub_vaults[vault])
+
+    return registries, meta_vault_to_sub_vaults
 
 
 async def get_sub_vaults_redemptions(

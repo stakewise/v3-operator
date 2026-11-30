@@ -55,6 +55,14 @@ class SubVaultsRegistryContract(ContractWrapper, ErrorMixin):
         tx_function = self.contract.functions.depositToSubVaults()
         return await transact_checked(tx_function, contract=self, action='deposit to sub vaults')
 
+    async def get_sub_vaults(
+        self, block_number: BlockNumber | None = None
+    ) -> list[ChecksumAddress]:
+        sub_vaults = await self.contract.functions.getSubVaults().call(
+            block_identifier=block_number
+        )
+        return [Web3.to_checksum_address(sub_vault) for sub_vault in sub_vaults]
+
     async def calculate_sub_vaults_redemptions(
         self, assets_to_redeem: Wei, block_number: BlockNumber | None = None
     ) -> list[SubVaultRedemption]:
