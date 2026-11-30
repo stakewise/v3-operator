@@ -352,7 +352,6 @@ async def redeem_positions(
     - A capped position below MIN_CAPPED_REDEEM_ASSETS is skipped.
     - A position that fails to simulate or submit is skipped; the rest continue.
     """
-    vault_to_withdrawable: dict[ChecksumAddress, Wei] = {}
     unharvested_vaults: set[ChecksumAddress] = set()
 
     for position in os_token_positions:
@@ -379,24 +378,23 @@ async def redeem_positions(
             continue
         assets_to_redeem = converter.to_assets(shares_to_redeem)
 
-        if position.vault not in vault_to_withdrawable:
-            if await VaultContract(position.vault).is_state_update_required(block_number):
-                logger.info('Skipping unharvested vault %s', position.vault)
-                unharvested_vaults.add(position.vault)
-                continue
-            vault_to_withdrawable[position.vault] = await get_withdrawable_assets(
-                position.vault, block_number=block_number
-            )
-        withdrawable = vault_to_withdrawable[position.vault]
+        if await VaultContract(position.vault).is_state_update_required(block_number):
+            logger.info('Skipping unharvested vault %s', position.vault)
+            unharvested_vaults.add(position.vault)
+            continue
+
+        # Read at the latest block, so that earlier redemptions in this round and
+        # sub vault redemptions of meta vaults are reflected. Both transactions wait
+        # for the execution endpoints to sync to the receipt block.
+        withdrawable = await get_withdrawable_assets(position.vault)
 
         if withdrawable < assets_to_redeem and await is_meta_vault(position.vault):
-            withdrawable = await _redeem_meta_vault_sub_vaults(
+            if await _redeem_meta_vault_sub_vaults(
                 meta_vault=position.vault,
                 assets_to_redeem=assets_to_redeem,
-                withdrawable=withdrawable,
                 dry_run=dry_run,
-            )
-            vault_to_withdrawable[position.vault] = withdrawable
+            ):
+                withdrawable = await get_withdrawable_assets(position.vault)
 
         if withdrawable < assets_to_redeem:
             assets_to_redeem = _apply_withdrawable_haircut(withdrawable)
@@ -417,30 +415,26 @@ async def redeem_positions(
 
         # In dry-run mode we stop at simulation; otherwise submit the real tx.
         if not dry_run:
-            if not await tx_redeem_position(position=position_to_redeem, tree=tree):
-                continue
-
-        vault_to_withdrawable[position.vault] = Wei(withdrawable - assets_to_redeem)
+            await tx_redeem_position(position=position_to_redeem, tree=tree)
 
 
 async def _redeem_meta_vault_sub_vaults(
     meta_vault: ChecksumAddress,
     assets_to_redeem: Wei,
-    withdrawable: Wei,
     dry_run: bool,
-) -> Wei:
+) -> bool:
     """Redeem assets from the meta vault's sub vaults so it can cover ``assets_to_redeem``.
 
     Nested meta vaults are redeemed bottom-up, so their withdrawable assets are
     topped up before the parent meta vault redeems from them. Stops at the first
     failed transaction.
 
-    Returns the meta vault's withdrawable assets after redemption, or
-    ``withdrawable`` when nothing was redeemed.
+    Returns ``True`` when at least one transaction succeeded; execution endpoints
+    are then synced to its receipt block.
     """
     if dry_run:
         logger.info('Dry run: skipping redeemSubVaultsAssets for meta vault %s', meta_vault)
-        return withdrawable
+        return False
 
     try:
         redeem_order = await _build_meta_vault_redeem_order(meta_vault, assets_to_redeem)
@@ -450,7 +444,7 @@ async def _redeem_meta_vault_sub_vaults(
             meta_vault,
             format_error(e),
         )
-        return withdrawable
+        return False
 
     last_receipt_block: BlockNumber | None = None
     for redemption in redeem_order:
@@ -460,11 +454,11 @@ async def _redeem_meta_vault_sub_vaults(
         last_receipt_block = receipt_block
 
     if last_receipt_block is None:
-        return withdrawable
+        return False
 
     # Barrier against fallback endpoints lagging behind the receipt block.
     await wait_for_execution_endpoints_synced(last_receipt_block)
-    return await get_withdrawable_assets(meta_vault, block_number=last_receipt_block)
+    return True
 
 
 async def _build_meta_vault_redeem_order(

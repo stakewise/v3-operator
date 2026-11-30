@@ -164,12 +164,14 @@ class TestRedeemPositions:
 
         mocks['submit_mock'].assert_not_called()
 
-    async def test_multiple_positions_share_vault_cache(self) -> None:
-        """Withdrawable is fetched once per vault, decremented after each redemption."""
+    async def test_withdrawable_read_per_position(self) -> None:
+        """Withdrawable is re-read at the latest block for every position, so it reflects
+        the redemptions submitted for earlier positions."""
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, processed_shares=500)
         pos2 = make_position(vault=VAULT_1, owner=OWNER_2, processed_shares=0)
 
-        get_withdrawable = AsyncMock(return_value=Wei(700))
+        # 700 before pos1 is redeemed, 200 after
+        get_withdrawable = AsyncMock(side_effect=[Wei(700), Wei(200)])
         with _mock_redeem_positions(withdrawable=get_withdrawable) as mocks:
             await redeem_positions(
                 tree=make_tree([pos1, pos2]),
@@ -178,15 +180,15 @@ class TestRedeemPositions:
                 block_number=BlockNumber(100),
             )
 
-        # Two redemption transactions (one per position)
         assert mocks['submit_mock'].await_count == 2
-        # Single fetch — second position uses cached value
-        assert get_withdrawable.await_count == 1
+        assert get_withdrawable.await_count == 2
+        for call in get_withdrawable.await_args_list:
+            assert 'block_number' not in call.kwargs
 
         first_position = _submitted_position(mocks, 0)
         second_position = _submitted_position(mocks, 1)
         assert first_position.owner == OWNER_1 and first_position.shares_to_redeem == Wei(500)
-        # Remaining withdrawable after pos1 is 200, minus the haircut (floored)
+        # Withdrawable after pos1 is 200, minus the haircut (floored)
         assert second_position.owner == OWNER_2 and second_position.shares_to_redeem == Wei(199)
 
     async def test_pre_capped_shares_to_redeem_submitted_not_unprocessed(self) -> None:
@@ -257,7 +259,7 @@ class TestRedeemPositions:
 
         mocks['redeem_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
         mocks['wait_synced'].assert_awaited_once_with(BlockNumber(200))
-        assert get_withdrawable.await_args_list[-1].kwargs['block_number'] == BlockNumber(200)
+        assert get_withdrawable.await_count == 2
         assert mocks['submit_mock'].await_count == 1
         assert _submitted_position(mocks).shares_to_redeem == Wei(500)
 
