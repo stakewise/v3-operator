@@ -1,13 +1,18 @@
+import logging
 from collections import defaultdict, deque
 
 from eth_typing import BlockNumber, ChecksumAddress
 from sw_utils import memoize
 from sw_utils.networks import META_VAULT_IDS
+from web3.exceptions import ContractCustomError, ContractLogicError
 from web3.types import Wei
 
 from src.common.contracts import VaultContract
+from src.common.utils import format_error
 from src.meta_vault.contracts import MetaVaultContract, SubVaultsRegistryContract
 from src.meta_vault.typings import SubVaultRedemption
+
+logger = logging.getLogger(__name__)
 
 
 async def distribute_meta_vault_redemption_assets(
@@ -54,8 +59,11 @@ async def distribute_meta_vault_redemption_assets(
     while ready:
         meta_vault = ready.popleft()
         if result[meta_vault] > 0:
-            sub_vaults_redemptions = await registries[meta_vault].calculate_sub_vaults_redemptions(
-                result[meta_vault], block_number=block_number
+            sub_vaults_redemptions = await _calculate_sub_vaults_redemptions(
+                meta_vault=meta_vault,
+                registry=registries[meta_vault],
+                assets_to_redeem=result[meta_vault],
+                block_number=block_number,
             )
             for redemption in sub_vaults_redemptions:
                 result[redemption.vault] = Wei(result[redemption.vault] + redemption.assets)
@@ -67,6 +75,39 @@ async def distribute_meta_vault_redemption_assets(
                     ready.append(sub_vault)
 
     return dict(result)
+
+
+async def _calculate_sub_vaults_redemptions(
+    meta_vault: ChecksumAddress,
+    registry: SubVaultsRegistryContract,
+    assets_to_redeem: Wei,
+    block_number: BlockNumber | None = None,
+) -> list[SubVaultRedemption]:
+    """Split the meta vault's redemption assets across its direct sub vaults.
+
+    Error handling:
+
+    - Contract revert (e.g. ``NotHarvested`` while the meta vault tree is not harvested):
+      logs a warning and returns an empty list. The meta vault's sub vaults reserve
+      nothing for it until the call succeeds, but redemption assets of other operators
+      are not affected.
+    - Other errors (e.g. RPC): raised.
+    """
+    try:
+        return await registry.calculate_sub_vaults_redemptions(
+            assets_to_redeem, block_number=block_number
+        )
+    except ContractLogicError as e:
+        reason = None
+        if isinstance(e, ContractCustomError) and e.data:
+            reason = registry.decode_custom_error(str(e.data))
+        logger.warning(
+            'Skipping sub vaults redemptions of meta vault %s: '
+            'calculateSubVaultsRedemptions reverted with %s',
+            meta_vault,
+            reason or format_error(e),
+        )
+        return []
 
 
 async def _get_meta_vaults_tree(
