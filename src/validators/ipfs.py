@@ -5,7 +5,7 @@ from sw_utils import IpfsFetchClient
 from web3 import Web3
 
 from src.config.settings import settings
-from src.validators.database import NetworkValidatorCrud
+from src.validators.database import CheckpointCrud, NetworkValidatorCrud, transaction
 from src.validators.typings import NetworkValidator
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,11 @@ async def load_genesis_validators() -> None:
             )
         )
 
-    NetworkValidatorCrud().save_network_validators(genesis_validators)
+    with transaction() as connection:
+        NetworkValidatorCrud(connection).save_network_validators(genesis_validators)
+        CheckpointCrud(connection).update_network_validators_checkpoint(
+            checkpoints.GENESIS_VALIDATORS_LAST_BLOCK
+        )
     logger.info('Loaded %d genesis validators', len(genesis_validators))
 
 

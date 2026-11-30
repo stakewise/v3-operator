@@ -1,8 +1,9 @@
+import pytest
 from eth_typing import BlockNumber
 from sw_utils.tests import faker
 
 from src.config.settings import settings
-from src.validators.database import CheckpointCrud
+from src.validators.database import CheckpointCrud, NetworkValidatorCrud, transaction
 from src.validators.typings import NetworkValidator, VaultValidator
 
 
@@ -114,6 +115,28 @@ class TestNetworkValidatorCrud:
         assert network_validator_crud.NETWORK_VALIDATORS_TABLE == expected
 
 
+class TestTransaction:
+    @pytest.mark.parametrize('should_fail', [False, True])
+    def test_commit_and_rollback(self, network_validator_crud, checkpoint_crud, should_fail):
+        public_key = faker.validator_public_key()
+        validator = NetworkValidator(public_key=public_key, block_number=BlockNumber(1))
+
+        try:
+            with transaction() as connection:
+                NetworkValidatorCrud(connection).save_network_validators([validator])
+                CheckpointCrud(connection).update_network_validators_checkpoint(BlockNumber(1))
+                # The transaction sees its own writes
+                assert NetworkValidatorCrud(connection).is_validator_registered(public_key)
+                if should_fail:
+                    raise RuntimeError
+        except RuntimeError:
+            assert should_fail
+
+        expected_checkpoint = None if should_fail else BlockNumber(1)
+        assert network_validator_crud.is_validator_registered(public_key) is not should_fail
+        assert checkpoint_crud.get_network_validators_checkpoint() == expected_checkpoint
+
+
 class TestCheckpointCrud:
     def test_setup_creates_table(self, checkpoint_crud):
         checkpoint_crud.setup()
@@ -142,6 +165,16 @@ class TestCheckpointCrud:
 
         cp = checkpoint_crud.get_validators_checkpoint()
         assert cp == BlockNumber(200)
+
+    def test_checkpoints_are_independent(self, checkpoint_crud):
+        assert checkpoint_crud.get_network_validators_checkpoint() is None
+
+        checkpoint_crud.update_validators_checkpoint(BlockNumber(7))
+        assert checkpoint_crud.get_network_validators_checkpoint() is None
+
+        checkpoint_crud.update_network_validators_checkpoint(BlockNumber(0))
+        assert checkpoint_crud.get_network_validators_checkpoint() == BlockNumber(0)
+        assert checkpoint_crud.get_validators_checkpoint() == BlockNumber(7)
 
     def test_setup_idempotent(self, checkpoint_crud):
         checkpoint_crud.setup()
