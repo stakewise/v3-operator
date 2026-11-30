@@ -224,6 +224,7 @@ def _get_network_validators_from_block() -> BlockNumber:
     if checkpoint is not None:
         return BlockNumber(checkpoint + 1)
 
+    # TODO: remove the fallback once all databases have the checkpoint.
     # No `max` with the genesis validators dump block: the dump may be newer than
     # a database that was last synced below it.
     last_validator = NetworkValidatorCrud().get_last_network_validator()
