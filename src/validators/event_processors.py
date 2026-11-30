@@ -8,7 +8,6 @@ from sw_utils import EventProcessor, EventScanner, is_valid_deposit_data_signatu
 from web3 import Web3
 from web3.types import EventData
 
-from src.common.app_state import AppState
 from src.common.clients import execution_non_retry_client
 from src.common.contracts import (
     ValidatorsRegistryContract,
@@ -20,6 +19,7 @@ from src.validators.database import (
     CheckpointCrud,
     NetworkValidatorCrud,
     VaultValidatorCrud,
+    save_network_validators_with_checkpoint,
 )
 from src.validators.typings import NetworkValidator, VaultValidator
 
@@ -35,30 +35,19 @@ class NetworkValidatorsProcessor(EventProcessor):
         ).contract
 
     async def get_from_block(self) -> BlockNumber:
-        app_state = AppState()
-        if app_state.network_validators_block is not None:
-            return BlockNumber(app_state.network_validators_block + 1)
-        last_validator = NetworkValidatorCrud().get_last_network_validator()
-        if not last_validator:
-            return settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
+        return _get_network_validators_from_block()
 
-        return BlockNumber(last_validator.block_number + 1)
-
-    # pylint: disable-next=unused-argument
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators = process_network_validator_events(events)
-        NetworkValidatorCrud().save_network_validators(validators)
-        AppState().network_validators_block = to_block
+        save_network_validators_with_checkpoint(validators, to_block)
 
 
 class NetworkValidatorsStartupProcessor(NetworkValidatorsProcessor):
     """Use multiprocessing event processor"""
 
-    # pylint: disable-next=unused-argument
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators = process_network_validator_events_multiprocessing(events)
-        NetworkValidatorCrud().save_network_validators(validators)
-        AppState().network_validators_block = to_block
+        save_network_validators_with_checkpoint(validators, to_block)
 
 
 def process_network_validator_events_multiprocessing(
@@ -152,12 +141,7 @@ async def get_validators_start_index() -> int:
 
 async def get_latest_network_validator_public_keys() -> Set[HexStr]:
     """Fetches the latest network validator public keys."""
-    last_validator = NetworkValidatorCrud().get_last_network_validator()
-    if last_validator:
-        from_block = BlockNumber(last_validator.block_number + 1)
-    else:
-        from_block = settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
-
+    from_block = _get_network_validators_from_block()
     new_events = await validators_registry_contract.get_deposit_events(from_block=from_block)
     new_public_keys: Set[HexStr] = set()
     for event in new_events:
@@ -233,3 +217,18 @@ async def scan_validators_events(block_number: BlockNumber, is_startup: bool) ->
 
 def create_event_scanner(processor: EventProcessor) -> EventScanner:
     return EventScanner(processor, max_chunk_size=settings.event_scanner_max_chunk_size)
+
+
+def _get_network_validators_from_block() -> BlockNumber:
+    checkpoint = CheckpointCrud().get_network_validators_checkpoint()
+    if checkpoint is not None:
+        return BlockNumber(checkpoint + 1)
+
+    # TODO: remove the fallback once all databases have the checkpoint.
+    # No `max` with the genesis validators dump block: the dump may be newer than
+    # a database that was last synced below it.
+    last_validator = NetworkValidatorCrud().get_last_network_validator()
+    if not last_validator:
+        return settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
+
+    return BlockNumber(last_validator.block_number + 1)

@@ -1,5 +1,7 @@
 import logging
+from contextlib import contextmanager
 from sqlite3 import Connection
+from typing import Iterator
 
 from eth_typing import BlockNumber, HexStr
 
@@ -10,14 +12,29 @@ from src.validators.typings import NetworkValidator, VaultValidator
 logger = logging.getLogger(__name__)
 
 
-class NetworkValidatorCrud:
+class _ConnectionCrud:
+    """A CRUD that runs in the given transaction, or opens its own connection per query."""
+
+    def __init__(self, connection: Connection | None = None) -> None:
+        self._connection = connection
+
+    @contextmanager
+    def _connect(self) -> Iterator[Connection]:
+        if self._connection is not None:
+            yield self._connection
+            return
+        with transaction() as connection:
+            yield connection
+
+
+class NetworkValidatorCrud(_ConnectionCrud):
     @property
     def NETWORK_VALIDATORS_TABLE(self) -> str:
         return f'{settings.network}_network_validators'
 
     def save_network_validators(self, validators: list[NetworkValidator]) -> None:
         """Saves network validators."""
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             conn.executemany(
                 f'INSERT INTO {self.NETWORK_VALIDATORS_TABLE} '
                 ' VALUES(:public_key, :block_number) ON CONFLICT DO NOTHING',
@@ -30,7 +47,7 @@ class NetworkValidatorCrud:
     def get_last_network_validator(self) -> NetworkValidator | None:
         """Fetches last network validator."""
         network_validators_table = self.NETWORK_VALIDATORS_TABLE
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             res = conn.execute(
                 f'''SELECT public_key, block_number
                     FROM {network_validators_table} ORDER BY block_number DESC LIMIT 1'''
@@ -42,7 +59,7 @@ class NetworkValidatorCrud:
     def is_validator_registered(self, public_key: HexStr) -> bool:
         """Checks whether validator is registered."""
         network_validators_table = self.NETWORK_VALIDATORS_TABLE
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             res = conn.execute(
                 f'SELECT public_key FROM {network_validators_table} WHERE (public_key = ?)',
                 (public_key,),
@@ -51,7 +68,7 @@ class NetworkValidatorCrud:
 
     def get_next_validator_index(self, latest_public_keys: list[HexStr]) -> int:
         """Retrieves the index for the next validator."""
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             if latest_public_keys:
                 cur = conn.execute(
                     f'''SELECT COUNT(*) FROM {self.NETWORK_VALIDATORS_TABLE}
@@ -67,7 +84,7 @@ class NetworkValidatorCrud:
 
     def setup(self) -> None:
         """Creates tables."""
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             conn.execute(
                 f"""
                         CREATE TABLE IF NOT EXISTS {self.NETWORK_VALIDATORS_TABLE} (
@@ -78,42 +95,57 @@ class NetworkValidatorCrud:
             )
 
 
-class CheckpointCrud:
+class CheckpointCrud(_ConnectionCrud):
     CHECKPOINT_VALIDATORS = 'checkpoint_validators'
+
+    # Last block of the network validators deposit events scan.
+    CHECKPOINT_NETWORK_VALIDATORS = 'checkpoint_network_validators'
 
     @property
     def CHECKPOINTS_TABLE(self) -> str:
         return f'{settings.network}_checkpoints'
 
-    def get_validators_checkpoint(self) -> BlockNumber | None:
-        with db_client.get_db_connection() as conn:
+    def get_checkpoint(self, name: str) -> int | None:
+        with self._connect() as conn:
             result = conn.execute(
-                f'SELECT block FROM {self.CHECKPOINTS_TABLE}' ' WHERE name = :name',
-                {'name': self.CHECKPOINT_VALIDATORS},
+                f'SELECT block FROM {self.CHECKPOINTS_TABLE} WHERE name = :name',
+                {'name': name},
             ).fetchone()
-            return BlockNumber(result[0]) if result else None
+        return result[0] if result else None
 
-    def update_validators_checkpoint(self, block_number: BlockNumber) -> None:
-        """
-        Advances the checkpoint. Never lowers it.
-        """
-        with db_client.get_db_connection() as conn:
+    def update_checkpoint(self, name: str, value: int) -> None:
+        """Advances the checkpoint. Never lowers it."""
+        with self._connect() as conn:
             conn.execute(
                 f'''INSERT INTO {self.CHECKPOINTS_TABLE} (name, block)
                     VALUES (:name, :block)
                     ON CONFLICT(name) DO UPDATE SET block = MAX(block, :block)''',
-                {'name': self.CHECKPOINT_VALIDATORS, 'block': block_number},
+                {'name': name, 'block': value},
             )
+
+    def get_validators_checkpoint(self) -> BlockNumber | None:
+        checkpoint = self.get_checkpoint(self.CHECKPOINT_VALIDATORS)
+        return BlockNumber(checkpoint) if checkpoint is not None else None
+
+    def update_validators_checkpoint(self, block_number: BlockNumber) -> None:
+        self.update_checkpoint(self.CHECKPOINT_VALIDATORS, block_number)
+
+    def get_network_validators_checkpoint(self) -> BlockNumber | None:
+        checkpoint = self.get_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS)
+        return BlockNumber(checkpoint) if checkpoint is not None else None
+
+    def update_network_validators_checkpoint(self, block_number: BlockNumber) -> None:
+        self.update_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS, block_number)
 
     def setup(self) -> None:
         """Creates tables and migrates from old schema if needed."""
         self._migrate()
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             self._create_table(conn)
 
     def _migrate(self) -> None:
         """Migrates from old (checkpoint_validators, checkpoint_v2_validators) schema."""
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.execute(f'PRAGMA table_info({self.CHECKPOINTS_TABLE})')
             columns = {row[1] for row in cursor.fetchall()}
 
@@ -178,3 +210,23 @@ class VaultValidatorCrud:
                         )
                         """
             )
+
+
+def save_network_validators_with_checkpoint(
+    validators: list[NetworkValidator], block_number: BlockNumber
+) -> None:
+    """Saves network validators and advances their checkpoint in one transaction."""
+    with transaction() as connection:
+        NetworkValidatorCrud(connection).save_network_validators(validators)
+        CheckpointCrud(connection).update_network_validators_checkpoint(block_number)
+
+
+@contextmanager
+def transaction() -> Iterator[Connection]:
+    """
+    Commits on success and rolls back on error.
+    Pass the connection to the CRUD classes to run their queries in one transaction.
+    Opens a new connection, so it must not be nested.
+    """
+    with db_client.get_db_connection() as connection:
+        yield connection
