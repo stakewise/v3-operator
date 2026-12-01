@@ -10,6 +10,8 @@ from web3 import Web3
 from web3.types import Gwei, Wei
 
 from src.redemptions.commands.process_redeemer import (
+    MIN_CAPPED_REDEEM_ASSETS,
+    WITHDRAWABLE_ASSETS_HAIRCUT_BPS,
     _startup_check,
     process,
     redeem_positions,
@@ -63,7 +65,87 @@ class TestRedeemPositions:
             )
 
         assert mocks['submit_mock'].await_count == 1
-        assert _submitted_position(mocks).shares_to_redeem == Wei(100)
+        # Capped by withdrawable minus the haircut (floored)
+        assert _submitted_position(mocks).shares_to_redeem == Wei(99)
+
+    async def test_capped_position_haircut_absorbs_rate_growth(self) -> None:
+        """Capped shares stay redeemable after the osToken rate grows, so the vault
+        does not revert with InvalidReceivedAssets."""
+        position = make_position(leaf_shares=10**21, processed_shares=0, shares_to_redeem=10**21)
+        withdrawable = Wei(26 * 10**18)
+        converter = make_converter(108 * 10**18, 100 * 10**18)
+
+        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=converter,
+                block_number=BlockNumber(100),
+            )
+
+        haircut_assets = Wei(withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000)
+        shares = _submitted_position(mocks).shares_to_redeem
+        assert shares == converter.to_shares(haircut_assets)
+
+        # The rate grew by 63 ppm (~1 day at 2.3% APR) before inclusion:
+        # haircut shares stay within withdrawable assets, uncapped shares do not
+        grown_converter = make_converter(108 * 10**18 + 6804 * 10**12, 100 * 10**18)
+        assert grown_converter.to_assets(shares) <= withdrawable
+        assert grown_converter.to_assets(converter.to_shares(withdrawable)) > withdrawable
+
+    async def test_capped_position_below_min_assets_skipped(self) -> None:
+        """A capped redemption below MIN_CAPPED_REDEEM_ASSETS is dust left by the haircut."""
+        position = make_position(leaf_shares=10**21, processed_shares=0, shares_to_redeem=10**21)
+        withdrawable = Wei(MIN_CAPPED_REDEEM_ASSETS)
+
+        with _mock_redeem_positions(
+            withdrawable=withdrawable, min_capped_redeem_assets=MIN_CAPPED_REDEEM_ASSETS
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['simulate_mock'].assert_not_called()
+        mocks['submit_mock'].assert_not_called()
+
+    async def test_capped_position_above_min_assets_redeemed(self) -> None:
+        position = make_position(leaf_shares=10**21, processed_shares=0, shares_to_redeem=10**21)
+        withdrawable = Wei(2 * MIN_CAPPED_REDEEM_ASSETS)
+
+        with _mock_redeem_positions(
+            withdrawable=withdrawable, min_capped_redeem_assets=MIN_CAPPED_REDEEM_ASSETS
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['submit_mock'].await_count == 1
+        haircut_assets = withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000
+        assert _submitted_position(mocks).shares_to_redeem == Wei(haircut_assets)
+
+    async def test_uncapped_position_below_min_assets_redeemed_in_full(self) -> None:
+        """The threshold applies only to capped redemptions."""
+        shares = MIN_CAPPED_REDEEM_ASSETS // 10
+        position = make_position(leaf_shares=shares, processed_shares=0, shares_to_redeem=shares)
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(10**18), min_capped_redeem_assets=MIN_CAPPED_REDEEM_ASSETS
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['submit_mock'].await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem == Wei(shares)
 
     async def test_single_position_zero_withdrawable_skipped(self) -> None:
         position = make_position(processed_shares=500)
@@ -100,7 +182,8 @@ class TestRedeemPositions:
         first_position = _submitted_position(mocks, 0)
         second_position = _submitted_position(mocks, 1)
         assert first_position.owner == OWNER_1 and first_position.shares_to_redeem == Wei(500)
-        assert second_position.owner == OWNER_2 and second_position.shares_to_redeem == Wei(200)
+        # Remaining withdrawable after pos1 is 200, minus the haircut (floored)
+        assert second_position.owner == OWNER_2 and second_position.shares_to_redeem == Wei(199)
 
     async def test_pre_capped_shares_to_redeem_submitted_not_unprocessed(self) -> None:
         """assign_shares_to_redeem may cap shares_to_redeem below unprocessed_shares.
@@ -262,6 +345,8 @@ class TestStartupCheck:
                 await _startup_check()
 
 
+# format_os_token_shares reads the network from the unpatched execution settings.
+@pytest.mark.usefixtures('fake_settings')
 class TestProcess:
     async def test_no_queued_shares(self) -> None:
         with _mock_process() as mocks:
@@ -327,6 +412,26 @@ class TestProcess:
         # The merkle tree is built from the fetched nonce; leaves use nonce - 1
         assert redeem_call.kwargs['tree'].leaf_nonce == 4
 
+    async def test_converter_refreshed_after_vault_state_update(self) -> None:
+        """The converter passed to redeem_positions is recreated at the block fetched
+        after update_vaults_state, not reused from the start of the round."""
+        positions = [make_position(leaf_shares=1000, processed_shares=500, shares_to_redeem=500)]
+        initial_converter = make_converter(110, 100)
+        refreshed_converter = make_converter(111, 100)
+
+        with _mock_process(positions=positions) as mocks:
+            mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(1000))
+            mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
+            mocks['mock_create_converter'].side_effect = [initial_converter, refreshed_converter]
+
+            await process(min_queued_assets=Gwei(0))
+
+        assert mocks['mock_create_converter'].await_count == 2
+        assert mocks['mock_create_converter'].await_args_list[1].args == (BlockNumber(101),)
+        redeem_kwargs = mocks['mock_redeem'].await_args.kwargs
+        assert redeem_kwargs['converter'] is refreshed_converter
+        assert redeem_kwargs['block_number'] == BlockNumber(101)
+
     async def test_stale_vault_state_skips_redemption(self) -> None:
         """A failed vault state update leaves stale withdrawable assets and LTVs,
         so the redemption pass is skipped until the next interval."""
@@ -366,6 +471,7 @@ def _mock_redeem_positions(
     submit_results: list[bool] | None = None,
     ltv_exceeded: bool = False,
     minted_shares: Wei | list[Wei] | None = None,
+    min_capped_redeem_assets: int = 1,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Mock setup for redeem_positions tests.
 
@@ -381,6 +487,8 @@ def _mock_redeem_positions(
     returned VaultOsTokenPosition; a constant applies to every call, a list is consumed in
     call order (one entry per position). Defaults to an effectively unbounded value so
     the unprocessed_shares cap is the only one exercised unless a test overrides it.
+    ``min_capped_redeem_assets`` overrides MIN_CAPPED_REDEEM_ASSETS; it defaults to 1 wei so
+    tests can use wei-sized amounts for capped positions while zero is still skipped.
     """
     if isinstance(withdrawable, AsyncMock):
         get_withdrawable = withdrawable
@@ -427,6 +535,7 @@ def _mock_redeem_positions(
         ),
         patch(f'{MODULE}.simulate_redeem_position', new=simulate_mock),
         patch(f'{MODULE}.tx_redeem_position', new=submit_mock),
+        patch(f'{MODULE}.MIN_CAPPED_REDEEM_ASSETS', min_capped_redeem_assets),
     ):
         yield {
             'submit_mock': submit_mock,
@@ -458,7 +567,7 @@ def _mock_process(
         patch(
             f'{MODULE}.create_os_token_converter',
             new=AsyncMock(return_value=make_converter()),
-        ),
+        ) as mock_create_converter,
         patch(f'{MODULE}.settings') as mock_settings,
         patch(f'{MODULE}.get_finalized_block_number', new=AsyncMock(return_value=BlockNumber(100))),
         patch(f'{MODULE}.update_positions_cache', new=AsyncMock()),
@@ -494,6 +603,7 @@ def _mock_process(
             'mock_redeemer': mock_redeemer,
             'mock_redeem': mock_redeem,
             'mock_update_state': mock_update_state,
+            'mock_create_converter': mock_create_converter,
         }
 
 

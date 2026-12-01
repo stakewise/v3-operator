@@ -235,8 +235,9 @@ class TestRetryWithinSlot:
     async def test_raises_when_deadline_already_passed(self, mocked_sleep: mock.AsyncMock):
         fetch = mock.AsyncMock(side_effect=ExecutionBehindConsensusError('block is not available'))
 
-        with _mocked_monotonic([0, 1000]), pytest.raises(
-            ExecutionBehindConsensusError, match='block is not available'
+        with (
+            _mocked_monotonic([0, 1000]),
+            pytest.raises(ExecutionBehindConsensusError, match='block is not available'),
         ):
             await retry_within_slot(fetch)()
 
@@ -246,8 +247,9 @@ class TestRetryWithinSlot:
     async def test_retries_then_raises_at_deadline(self, mocked_sleep: mock.AsyncMock):
         fetch = mock.AsyncMock(side_effect=ExecutionBehindConsensusError('block is not available'))
 
-        with _mocked_monotonic([0, 1, 2, 1000]), pytest.raises(
-            ExecutionBehindConsensusError, match='block is not available'
+        with (
+            _mocked_monotonic([0, 1, 2, 1000]),
+            pytest.raises(ExecutionBehindConsensusError, match='block is not available'),
         ):
             await retry_within_slot(fetch)()
 
