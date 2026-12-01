@@ -22,10 +22,17 @@ from src.config.settings import (
     settings,
 )
 from src.redemptions.tasks import get_redemption_assets
+from src.validators.builders_onboarding import (
+    get_validators_start_index,
+    is_validator_approvals_blocked,
+)
 from src.validators.consensus import fetch_funding_validators_balances
 from src.validators.database import CheckpointCrud, VaultValidatorCrud
-from src.validators.event_processors import get_validators_start_index
-from src.validators.exceptions import EmptyRelayerResponseException, FundingException
+from src.validators.exceptions import (
+    EmptyRelayerResponseException,
+    FundingException,
+    ValidatorIndexUnknownError,
+)
 from src.validators.execution import (
     get_withdrawable_assets,
     tx_fund_validators,
@@ -44,6 +51,11 @@ logger = logging.getLogger(__name__)
 
 # 4-byte block number + 20-byte vault address + 48-byte public key
 VAULT_VALIDATOR_RECORD_SIZE = 72
+
+_INDEX_UNKNOWN_WARNING = (
+    'Skipping validators registration: the next validator index is unknown '
+    'until builder deposits are onboarded at the Glamsterdam fork.'
+)
 
 
 class ValidatorRegistrationSubtask:
@@ -197,8 +209,22 @@ async def fund_validators_chunk(
     return tx_hash
 
 
-# pylint: disable-next=too-many-locals
 async def register_new_validators(
+    vault_assets: Gwei,
+    harvest_params: HarvestParams | None,
+    keystore: BaseKeystore | None,
+    relayer: RelayerClient | None = None,
+) -> HexStr | None:
+    try:
+        return await _register_new_validators(vault_assets, harvest_params, keystore, relayer)
+    except ValidatorIndexUnknownError:
+        # The next validator index is unknown, wait for the next cycle
+        logger.warning(_INDEX_UNKNOWN_WARNING)
+        return None
+
+
+# pylint: disable-next=too-many-locals
+async def _register_new_validators(
     vault_assets: Gwei,
     harvest_params: HarvestParams | None,
     keystore: BaseKeystore | None,
@@ -208,6 +234,11 @@ async def register_new_validators(
     validators_count = len(validators_amounts)
     if not validators_amounts:
         # not enough balance to register validators
+        return None
+
+    # Cheap check, avoids the keystore and relayer work while the database already says blocked
+    if is_validator_approvals_blocked():
+        logger.warning(_INDEX_UNKNOWN_WARNING)
         return None
 
     # get latest config

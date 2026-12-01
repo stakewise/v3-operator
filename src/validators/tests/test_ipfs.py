@@ -8,7 +8,9 @@ from src.config.networks import HOODI, NETWORKS
 from src.validators.ipfs import load_genesis_validators
 
 
-async def test_load_genesis_validators(network_validator_crud, checkpoint_crud):
+async def test_load_genesis_validators(
+    network_validator_crud, checkpoint_crud, builder_deposit_crud
+):
     checkpoints = NETWORKS[HOODI].CHECKPOINTS
     public_key = faker.validator_public_key()
     dump = (100).to_bytes(4, 'big') + Web3.to_bytes(hexstr=public_key)
