@@ -28,6 +28,11 @@ def vaults() -> dict[str, ChecksumAddress]:
 
 class TestDistributeMetaVaultRedemptionAssets:
     async def test_distribute_no_meta_vaults(self, vaults: dict[str, ChecksumAddress]) -> None:
+        """Regular vaults are returned unchanged.
+
+        vault1 (regular)   redemptions 100
+        vault2 (regular)   redemptions 200
+        """
         assets = defaultdict(
             lambda: Wei(0),
             {
@@ -44,6 +49,15 @@ class TestDistributeMetaVaultRedemptionAssets:
             }
 
     async def test_distribute_single_meta_vault(self, vaults: dict[str, ChecksumAddress]) -> None:
+        """A meta vault's redemptions are split across its sub vaults.
+
+        meta_vault (meta)   redemptions 300
+        │
+        ├── 120 ──► sub_vault1 (regular)
+        └── 180 ──► sub_vault2 (regular)
+
+        vault1 (regular)    redemptions 100
+        """
         assets = defaultdict(
             lambda: Wei(0),
             {
@@ -85,6 +99,17 @@ class TestDistributeMetaVaultRedemptionAssets:
             }
 
     async def test_distribute_nested_meta_vaults(self, vaults: dict[str, ChecksumAddress]) -> None:
+        """A nested meta vault's share is split further across its own sub vaults.
+
+        meta_vault (meta)   redemptions 500
+        │
+        ├── 300 ──► nested_meta_vault (meta)
+        │           │
+        │           ├── 100 ──► sub_vault1 (regular)
+        │           └── 200 ──► sub_vault2 (regular)
+        │
+        └── 200 ──► vault2 (regular)
+        """
         assets = defaultdict(
             lambda: Wei(0),
             {
@@ -147,6 +172,16 @@ class TestDistributeMetaVaultRedemptionAssets:
     async def test_distribute_mixed_meta_and_non_meta(
         self, vaults: dict[str, ChecksumAddress]
     ) -> None:
+        """A meta vault is split while regular vaults next to it are returned unchanged.
+
+        meta_vault (meta)   redemptions 150
+        │
+        ├── 60 ──► sub_vault1 (regular)
+        └── 90 ──► sub_vault2 (regular)
+
+        vault1 (regular)    redemptions 50
+        vault2 (regular)    redemptions 75
+        """
         assets = defaultdict(
             lambda: Wei(0),
             {
