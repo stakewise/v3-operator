@@ -1,3 +1,5 @@
+import dataclasses
+import json
 import logging
 from contextlib import contextmanager
 from sqlite3 import Connection
@@ -7,7 +9,7 @@ from eth_typing import BlockNumber, HexStr
 
 from src.common.clients import db_client
 from src.config.settings import settings
-from src.validators.typings import NetworkValidator, VaultValidator
+from src.validators.typings import BuilderDeposit, NetworkValidator, VaultValidator
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,33 @@ class NetworkValidatorCrud(_ConnectionCrud):
                     for val in validators
                 ],
             )
+
+    def delete_network_validators(self, public_keys: list[HexStr]) -> None:
+        """Deletes network validators by public keys."""
+        if not public_keys:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                f'''DELETE FROM {self.NETWORK_VALIDATORS_TABLE}
+                    WHERE public_key IN (SELECT value FROM json_each(?))''',
+                (json.dumps(public_keys),),
+            )
+
+    def delete_all_network_validators(self) -> None:
+        with self._connect() as conn:
+            conn.execute(f'DELETE FROM {self.NETWORK_VALIDATORS_TABLE}')
+
+    def get_registered_public_keys(self, public_keys: list[HexStr]) -> set[HexStr]:
+        """Returns the public keys from the list that are registered."""
+        if not public_keys:
+            return set()
+        with self._connect() as conn:
+            rows = conn.execute(
+                f'''SELECT public_key FROM {self.NETWORK_VALIDATORS_TABLE}
+                    WHERE public_key IN (SELECT value FROM json_each(?))''',
+                (json.dumps(public_keys),),
+            ).fetchall()
+        return {row[0] for row in rows}
 
     def get_last_network_validator(self) -> NetworkValidator | None:
         """Fetches last network validator."""
@@ -95,11 +124,61 @@ class NetworkValidatorCrud(_ConnectionCrud):
             )
 
 
+class BuilderDepositCrud(_ConnectionCrud):
+    @property
+    def BUILDER_DEPOSITS_TABLE(self) -> str:
+        return f'{settings.network}_builder_deposits'
+
+    def get_builder_deposits(self) -> list[BuilderDeposit]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f'SELECT public_key, block_number FROM {self.BUILDER_DEPOSITS_TABLE} '
+                'ORDER BY block_number'
+            ).fetchall()
+        return [BuilderDeposit(public_key=row[0], block_number=row[1]) for row in rows]
+
+    def has_builder_deposits(self) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(f'SELECT 1 FROM {self.BUILDER_DEPOSITS_TABLE} LIMIT 1').fetchone()
+        return row is not None
+
+    def save_builder_deposits(self, deposits: list[BuilderDeposit]) -> None:
+        """Saves builder deposits, keeps the first deposit block of each public key."""
+        with self._connect() as conn:
+            conn.executemany(
+                f'INSERT INTO {self.BUILDER_DEPOSITS_TABLE} '
+                ' VALUES(:public_key, :block_number) ON CONFLICT DO NOTHING',
+                [dataclasses.asdict(deposit) for deposit in deposits],
+            )
+
+    def delete_all_builder_deposits(self) -> None:
+        with self._connect() as conn:
+            conn.execute(f'DELETE FROM {self.BUILDER_DEPOSITS_TABLE}')
+
+    def setup(self) -> None:
+        """Creates tables."""
+        with self._connect() as conn:
+            conn.execute(
+                f"""
+                    CREATE TABLE IF NOT EXISTS {self.BUILDER_DEPOSITS_TABLE} (
+                        public_key VARCHAR(98) UNIQUE NOT NULL,
+                        block_number INTEGER NOT NULL
+                    )
+                """
+            )
+
+
 class CheckpointCrud(_ConnectionCrud):
     CHECKPOINT_VALIDATORS = 'checkpoint_validators'
 
     # Last block of the network validators deposit events scan.
     CHECKPOINT_NETWORK_VALIDATORS = 'checkpoint_network_validators'
+
+    # Glamsterdam epoch at which the builders onboarded at the fork were resolved.
+    CHECKPOINT_BUILDERS_ONBOARDING = 'checkpoint_builders_onboarding'
+
+    # Set when network validators were scanned with the builder deposits filter from the start.
+    CHECKPOINT_BUILDER_DEPOSITS_FILTER = 'checkpoint_builder_deposits_filter'
 
     @property
     def CHECKPOINTS_TABLE(self) -> str:
@@ -122,6 +201,10 @@ class CheckpointCrud(_ConnectionCrud):
                     ON CONFLICT(name) DO UPDATE SET block = MAX(block, :block)''',
                 {'name': name, 'block': value},
             )
+
+    def delete_checkpoint(self, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute(f'DELETE FROM {self.CHECKPOINTS_TABLE} WHERE name = :name', {'name': name})
 
     def get_validators_checkpoint(self) -> BlockNumber | None:
         checkpoint = self.get_checkpoint(self.CHECKPOINT_VALIDATORS)
@@ -213,11 +296,15 @@ class VaultValidatorCrud:
 
 
 def save_network_validators_with_checkpoint(
-    validators: list[NetworkValidator], block_number: BlockNumber
+    validators: list[NetworkValidator],
+    block_number: BlockNumber,
+    builder_deposits: list[BuilderDeposit] | None = None,
 ) -> None:
-    """Saves network validators and advances their checkpoint in one transaction."""
+    """Saves network validators, builder deposits and advances the checkpoint in one transaction."""
     with transaction() as connection:
         NetworkValidatorCrud(connection).save_network_validators(validators)
+        if builder_deposits:
+            BuilderDepositCrud(connection).save_builder_deposits(builder_deposits)
         CheckpointCrud(connection).update_network_validators_checkpoint(block_number)
 
 
