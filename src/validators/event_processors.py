@@ -22,11 +22,10 @@ from src.common.contracts import (
 from src.common.utils import calc_slot_by_block_number
 from src.config.settings import settings
 from src.validators.database import (
-    BuilderDepositCrud,
     CheckpointCrud,
     NetworkValidatorCrud,
     VaultValidatorCrud,
-    transaction,
+    save_network_validators_with_checkpoint,
 )
 from src.validators.typings import BuilderDeposit, NetworkValidator, VaultValidator
 
@@ -44,11 +43,21 @@ class NetworkValidatorsProcessor(EventProcessor):
         ).contract
 
     async def get_from_block(self) -> BlockNumber:
-        return await get_network_validators_from_block()
+        return _get_network_validators_from_block()
 
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators, builder_deposits = await self._process_deposit_events(events)
-        _save_network_validator_events(validators, builder_deposits, to_block)
+        builder_deposits = _exclude_counted_builder_deposits(
+            builder_deposits, validators=validators, crud=NetworkValidatorCrud()
+        )
+        if builder_deposits:
+            logger.warning(
+                'Found %d builder deposit(s) made before Glamsterdam: %s. '
+                'Validator approvals are blocked until the Glamsterdam fork.',
+                len(builder_deposits),
+                [d.public_key for d in builder_deposits],
+            )
+        save_network_validators_with_checkpoint(validators, to_block, builder_deposits)
 
     async def _process_deposit_events(
         self, events: list[EventData]
@@ -110,34 +119,13 @@ async def get_latest_deposits() -> tuple[Set[HexStr], list[BuilderDeposit]]:
     Processes deposit events not yet saved by the scanner.
     Returns public keys of new validators and builder deposits affecting validator index.
     """
-    from_block = await get_network_validators_from_block()
+    from_block = _get_network_validators_from_block()
     new_events = await validators_registry_contract.get_deposit_events(from_block=from_block)
     new_validators, builder_deposits = await process_network_validator_events(new_events)
     builder_deposits = _exclude_counted_builder_deposits(
         builder_deposits, validators=new_validators, crud=NetworkValidatorCrud()
     )
     return {v.public_key for v in new_validators}, builder_deposits
-
-
-async def get_network_validators_from_block() -> BlockNumber:
-    """
-    Returns the block to start scanning deposit events from.
-    The explicit checkpoint is not derived from the last validator: it advances over blocks
-    without validators, and builder deposits resolved at the fork may remove the last ones.
-    """
-    checkpoint = CheckpointCrud().get_checkpoint(CheckpointCrud.CHECKPOINT_NETWORK_VALIDATORS)
-    if checkpoint is not None:
-        return BlockNumber(checkpoint + 1)
-
-    # Fallback for databases created before the checkpoint was introduced
-    last_validator = NetworkValidatorCrud().get_last_network_validator()
-    if not last_validator:
-        return settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
-
-    checkpoints = settings.network_config.CHECKPOINTS
-    return BlockNumber(
-        max(last_validator.block_number, checkpoints.GENESIS_VALIDATORS_LAST_BLOCK) + 1
-    )
 
 
 async def process_network_validator_events(
@@ -249,32 +237,6 @@ def create_event_scanner(processor: EventProcessor) -> EventScanner:
     return EventScanner(processor, max_chunk_size=settings.event_scanner_max_chunk_size)
 
 
-def _save_network_validator_events(
-    validators: list[NetworkValidator],
-    builder_deposits: list[BuilderDeposit],
-    to_block: BlockNumber,
-) -> None:
-    with transaction() as connection:
-        network_validator_crud = NetworkValidatorCrud(connection)
-        network_validator_crud.save_network_validators(validators)
-
-        builder_deposits = _exclude_counted_builder_deposits(
-            builder_deposits, validators=validators, crud=network_validator_crud
-        )
-        if builder_deposits:
-            logger.warning(
-                'Found %d builder deposit(s) made before Glamsterdam: %s. '
-                'Validator approvals are blocked until the Glamsterdam fork.',
-                len(builder_deposits),
-                [d.public_key for d in builder_deposits],
-            )
-        BuilderDepositCrud(connection).save_builder_deposits(builder_deposits)
-
-        CheckpointCrud(connection).update_checkpoint(
-            CheckpointCrud.CHECKPOINT_NETWORK_VALIDATORS, to_block
-        )
-
-
 def _exclude_counted_builder_deposits(
     builder_deposits: list[BuilderDeposit],
     validators: list[NetworkValidator],
@@ -325,3 +287,18 @@ async def _is_glamsterdam_block(block_number: BlockNumber) -> bool:
         # Glamsterdam is not scheduled, skip the execution client call
         return False
     return await calc_slot_by_block_number(block_number) >= settings.network_config.GLAMSTERDAM_SLOT
+
+
+def _get_network_validators_from_block() -> BlockNumber:
+    checkpoint = CheckpointCrud().get_network_validators_checkpoint()
+    if checkpoint is not None:
+        return BlockNumber(checkpoint + 1)
+
+    # TODO: remove the fallback once all databases have the checkpoint.
+    # No `max` with the genesis validators dump block: the dump may be newer than
+    # a database that was last synced below it.
+    last_validator = NetworkValidatorCrud().get_last_network_validator()
+    if not last_validator:
+        return settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
+
+    return BlockNumber(last_validator.block_number + 1)

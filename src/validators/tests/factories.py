@@ -102,7 +102,7 @@ def save_network_validator(block_number: BlockNumber, public_key: HexStr | None 
 
 
 def set_network_validators_checkpoint(block_number: BlockNumber) -> None:
-    CheckpointCrud().update_checkpoint(CheckpointCrud.CHECKPOINT_NETWORK_VALIDATORS, block_number)
+    CheckpointCrud().update_network_validators_checkpoint(block_number)
 
 
 @contextmanager

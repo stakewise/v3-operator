@@ -20,7 +20,6 @@ from src.validators.event_processors import (
     VaultValidatorsProcessor,
     get_latest_deposits,
     get_latest_vault_v2_validator_public_keys,
-    get_network_validators_from_block,
     process_network_validator_events,
     process_network_validator_events_multiprocessing,
 )
@@ -34,7 +33,13 @@ from src.validators.tests.factories import (
     save_network_validator,
     set_network_validators_checkpoint,
 )
-from src.validators.typings import BuilderDeposit
+from src.validators.typings import BuilderDeposit, NetworkValidator
+
+
+@pytest.fixture
+def network_validators_processor(fake_settings) -> NetworkValidatorsProcessor:
+    with mock.patch('src.validators.event_processors.ValidatorsRegistryContract'):
+        return NetworkValidatorsProcessor()
 
 
 @pytest.fixture
@@ -47,6 +52,80 @@ def vault_validators_processor(fake_settings) -> VaultValidatorsProcessor:
 def vault_v2_validators_processor(fake_settings) -> VaultV2ValidatorsProcessor:
     with mock.patch('src.validators.event_processors.VaultContract'):
         return VaultV2ValidatorsProcessor(settings.vault)
+
+
+class TestNetworkValidatorsProcessorFromBlock:
+    async def test_no_checkpoint_no_validators(
+        self, network_validator_crud, checkpoint_crud, network_validators_processor
+    ):
+        assert (
+            await network_validators_processor.get_from_block()
+            == NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK
+        )
+
+    @pytest.mark.parametrize(
+        ('checkpoint', 'expected'),
+        [(900, 901), (0, 1)],
+    )
+    async def test_checkpoint_wins_over_last_validator(
+        self,
+        network_validator_crud,
+        checkpoint_crud,
+        network_validators_processor,
+        checkpoint,
+        expected,
+    ):
+        save_network_validator(BlockNumber(500))
+        checkpoint_crud.update_network_validators_checkpoint(BlockNumber(checkpoint))
+
+        assert await network_validators_processor.get_from_block() == BlockNumber(expected)
+
+    @pytest.mark.parametrize('offset', [-10, 10])
+    async def test_fallback_to_last_validator(
+        self, network_validator_crud, checkpoint_crud, network_validators_processor, offset
+    ):
+        # The genesis validators dump may be newer than a database last synced below it
+        last_block = NETWORKS[HOODI].CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK + offset
+        save_network_validator(BlockNumber(last_block))
+
+        assert await network_validators_processor.get_from_block() == BlockNumber(last_block + 1)
+
+
+class TestNetworkValidatorsProcessorProcessEvents:
+    @pytest.mark.parametrize(
+        ('processor_class', 'parser'),
+        [
+            (NetworkValidatorsProcessor, 'process_network_validator_events'),
+            (NetworkValidatorsStartupProcessor, 'process_network_validator_events_multiprocessing'),
+        ],
+    )
+    async def test_saves_validators_and_checkpoint(
+        self, network_validator_crud, checkpoint_crud, processor_class, parser
+    ):
+        with mock.patch('src.validators.event_processors.ValidatorsRegistryContract'):
+            processor = processor_class()
+        validator = NetworkValidator(
+            public_key=faker.validator_public_key(), block_number=BlockNumber(100)
+        )
+        to_block = BlockNumber(100_000)
+
+        with mock.patch(
+            f'src.validators.event_processors.{parser}', return_value=([validator], [])
+        ):
+            await processor.process_events([mock.Mock()], to_block)
+
+        assert network_validator_crud.is_validator_registered(validator.public_key)
+        assert await processor.get_from_block() == to_block + 1
+
+    async def test_checkpoint_advances_without_validators(
+        self, network_validator_crud, checkpoint_crud, network_validators_processor
+    ):
+        to_block = BlockNumber(NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK + 100)
+
+        await network_validators_processor.process_events([], to_block)
+
+        assert await network_validators_processor.get_from_block() == to_block + 1
+        assert network_validator_crud.get_last_network_validator() is None
 
 
 class TestVaultValidatorsProcessorFromBlock:
@@ -116,40 +195,6 @@ class TestGetLatestVaultV2ValidatorPublicKeys:
         contract.get_v2_validator_registered_public_keys.assert_awaited_once_with(
             from_block=pectra_block
         )
-
-
-class TestGetNetworkValidatorsFromBlock:
-    async def test_no_validators(self, validators_db):
-        assert (
-            await get_network_validators_from_block()
-            == NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK
-        )
-
-    async def test_fallback_to_last_validator(self, validators_db):
-        last_block = NETWORKS[HOODI].CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK
-        save_network_validator(BlockNumber(last_block + 10))
-
-        assert await get_network_validators_from_block() == last_block + 11
-
-    async def test_fallback_does_not_precede_genesis_validators_dump(self, validators_db):
-        last_block = NETWORKS[HOODI].CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK
-        save_network_validator(BlockNumber(last_block - 10))
-
-        assert await get_network_validators_from_block() == last_block + 1
-
-    async def test_checkpoint_wins_over_last_validator(self, validators_db):
-        save_network_validator(BlockNumber(500))
-        set_network_validators_checkpoint(BlockNumber(900))
-
-        assert await get_network_validators_from_block() == BlockNumber(901)
-
-    async def test_checkpoint_after_scan_without_validators(self, validators_db):
-        to_block = BlockNumber(NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK + 100)
-
-        await _process_events([], to_block)
-
-        assert await get_network_validators_from_block() == to_block + 1
-        assert NetworkValidatorCrud().get_last_network_validator() is None
 
 
 class TestProcessNetworkValidatorEvents:
@@ -272,7 +317,7 @@ class TestNetworkValidatorsProcessor:
         assert [d.public_key for d in BuilderDepositCrud().get_builder_deposits()] == [
             get_public_key(builder_event)
         ]
-        assert await get_network_validators_from_block() == to_block + 1
+        assert CheckpointCrud().get_network_validators_checkpoint() == to_block
 
     async def test_top_up_of_counted_public_key_is_dropped(self, validators_db, fork_epoch):
         registered = save_network_validator(BlockNumber(5))
@@ -321,6 +366,20 @@ class TestGetLatestDeposits:
         events_mock.assert_awaited_once_with(from_block=BlockNumber(901))
         assert public_keys == {get_public_key(validator_event)}
         assert [d.public_key for d in builder_deposits] == [get_public_key(builder_event)]
+
+    async def test_overlapping_validator_is_counted_once(self, validators_db):
+        stored_keys = [save_network_validator(BlockNumber(500)) for _ in range(3)]
+        set_network_validators_checkpoint(BlockNumber(900))
+        # One tail key is already stored, the other one is new
+        events = [
+            create_deposit_event(public_key=stored_keys[0]),
+            create_deposit_event(public_key=faker.validator_public_key()),
+        ]
+
+        with patch_deposit_signature(), patch_tail_events(events):
+            public_keys, _ = await get_latest_deposits()
+
+        assert NetworkValidatorCrud().get_next_validator_index(list(public_keys)) == 4
 
     async def test_tail_starts_after_last_validator_without_checkpoint(self, validators_db):
         last_block = NETWORKS[HOODI].CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK

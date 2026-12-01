@@ -14,16 +14,6 @@ from src.validators.typings import BuilderDeposit, NetworkValidator, VaultValida
 logger = logging.getLogger(__name__)
 
 
-@contextmanager
-def transaction() -> Iterator[Connection]:
-    """
-    Commits on success and rolls back on error.
-    Pass the connection to the CRUD classes to run their queries in one transaction.
-    """
-    with db_client.get_db_connection() as connection:
-        yield connection
-
-
 class _ConnectionCrud:
     """A CRUD that runs in the given transaction, or opens its own connection per query."""
 
@@ -35,7 +25,7 @@ class _ConnectionCrud:
         if self._connection is not None:
             yield self._connection
             return
-        with db_client.get_db_connection() as connection:
+        with transaction() as connection:
             yield connection
 
 
@@ -223,15 +213,22 @@ class CheckpointCrud(_ConnectionCrud):
     def update_validators_checkpoint(self, block_number: BlockNumber) -> None:
         self.update_checkpoint(self.CHECKPOINT_VALIDATORS, block_number)
 
+    def get_network_validators_checkpoint(self) -> BlockNumber | None:
+        checkpoint = self.get_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS)
+        return BlockNumber(checkpoint) if checkpoint is not None else None
+
+    def update_network_validators_checkpoint(self, block_number: BlockNumber) -> None:
+        self.update_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS, block_number)
+
     def setup(self) -> None:
         """Creates tables and migrates from old schema if needed."""
         self._migrate()
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             self._create_table(conn)
 
     def _migrate(self) -> None:
         """Migrates from old (checkpoint_validators, checkpoint_v2_validators) schema."""
-        with db_client.get_db_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.execute(f'PRAGMA table_info({self.CHECKPOINTS_TABLE})')
             columns = {row[1] for row in cursor.fetchall()}
 
@@ -296,3 +293,27 @@ class VaultValidatorCrud:
                         )
                         """
             )
+
+
+def save_network_validators_with_checkpoint(
+    validators: list[NetworkValidator],
+    block_number: BlockNumber,
+    builder_deposits: list[BuilderDeposit] | None = None,
+) -> None:
+    """Saves network validators, builder deposits and advances the checkpoint in one transaction."""
+    with transaction() as connection:
+        NetworkValidatorCrud(connection).save_network_validators(validators)
+        if builder_deposits:
+            BuilderDepositCrud(connection).save_builder_deposits(builder_deposits)
+        CheckpointCrud(connection).update_network_validators_checkpoint(block_number)
+
+
+@contextmanager
+def transaction() -> Iterator[Connection]:
+    """
+    Commits on success and rolls back on error.
+    Pass the connection to the CRUD classes to run their queries in one transaction.
+    Opens a new connection, so it must not be nested.
+    """
+    with db_client.get_db_connection() as connection:
+        yield connection

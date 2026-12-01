@@ -38,7 +38,7 @@ from src.validators.execution import (
     tx_fund_validators,
     tx_register_validators,
 )
-from src.validators.ipfs_dumps import fetch_ipfs_dump
+from src.validators.ipfs import fetch_ipfs_dump
 from src.validators.keystores.base import BaseKeystore
 from src.validators.metrics import update_unused_validator_keys_metric
 from src.validators.oracles import poll_validation_approval

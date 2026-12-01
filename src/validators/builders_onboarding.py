@@ -43,7 +43,7 @@ from src.validators.event_processors import (
     process_network_validator_event,
     scan_validators_events,
 )
-from src.validators.ipfs_dumps import load_genesis_validators
+from src.validators.ipfs import load_genesis_validators
 from src.validators.typings import NetworkValidator
 
 BUILDER_DEPOSITS_FILTER_APPLIED = 1
@@ -87,9 +87,7 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
         return
 
     # All deposit events up to the chain head must be in network validators
-    network_validators_block = checkpoint_crud.get_checkpoint(
-        checkpoint_crud.CHECKPOINT_NETWORK_VALIDATORS
-    )
+    network_validators_block = checkpoint_crud.get_network_validators_checkpoint()
     if network_validators_block is None or network_validators_block < chain_head.block_number:
         logger.info('Waiting for network validators to be scanned to the chain head')
         return
@@ -97,7 +95,7 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
     removed: list[HexStr] = []
     try:
         removed = await _get_onboarded_builders(
-            chain_head=chain_head, to_block=BlockNumber(network_validators_block)
+            chain_head=chain_head, to_block=network_validators_block
         )
     except _ForkStateUnavailableError as e:
         filter_marker = checkpoint_crud.get_checkpoint(
