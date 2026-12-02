@@ -150,9 +150,6 @@ class CheckpointCrud(_ConnectionCrud):
     # Glamsterdam epoch at which the builders onboarded at the fork were resolved.
     CHECKPOINT_BUILDERS_ONBOARDING = 'checkpoint_builders_onboarding'
 
-    # Set when network validators were scanned with the builder deposits filter from the start.
-    CHECKPOINT_BUILDER_DEPOSITS_FILTER = 'checkpoint_builder_deposits_filter'
-
     @property
     def CHECKPOINTS_TABLE(self) -> str:
         return f'{settings.network}_checkpoints'

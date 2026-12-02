@@ -17,25 +17,6 @@ from src.validators.database import (
 from src.validators.event_processors import get_latest_deposits
 from src.validators.exceptions import ValidatorIndexUnknownError
 
-BUILDER_DEPOSITS_FILTER_APPLIED = 1
-
-
-def mark_fresh_network_validators() -> None:
-    """
-    Sets the builder deposits filter marker if the network validators table is empty.
-    Call it before the network validators are loaded or scanned.
-    """
-    checkpoint_crud = CheckpointCrud()
-    if (
-        checkpoint_crud.get_checkpoint(checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER)
-        is not None
-        or NetworkValidatorCrud().get_last_network_validator() is not None
-    ):
-        return
-    checkpoint_crud.update_checkpoint(
-        checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER, BUILDER_DEPOSITS_FILTER_APPLIED
-    )
-
 
 async def get_validators_start_index() -> int:
     """

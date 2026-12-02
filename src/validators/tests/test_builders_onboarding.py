@@ -9,10 +9,8 @@ from eth_typing import BlockNumber
 from web3.types import Gwei
 
 from src.validators.builders_onboarding import (
-    BUILDER_DEPOSITS_FILTER_APPLIED,
     get_validators_start_index,
     is_validator_approvals_blocked,
-    mark_fresh_network_validators,
 )
 from src.validators.database import CheckpointCrud
 from src.validators.exceptions import ValidatorIndexUnknownError
@@ -29,28 +27,6 @@ from src.validators.tests.factories import (
 )
 
 pytestmark = pytest.mark.usefixtures('validators_db')
-
-
-class TestFilterMarker:
-    def test_marked_when_database_is_empty(self):
-        mark_fresh_network_validators()
-
-        assert _filter_marker() == BUILDER_DEPOSITS_FILTER_APPLIED
-
-    def test_not_marked_when_validators_exist(self):
-        save_network_validator(BlockNumber(1))
-
-        mark_fresh_network_validators()
-
-        assert _filter_marker() is None
-
-    def test_marker_is_not_dropped_by_later_validators(self):
-        mark_fresh_network_validators()
-        save_network_validator(BlockNumber(1))
-
-        mark_fresh_network_validators()
-
-        assert _filter_marker() == BUILDER_DEPOSITS_FILTER_APPLIED
 
 
 @pytest.mark.usefixtures('fork_epoch')
@@ -200,10 +176,6 @@ class TestRegistrationGuard:
         assert result is None
         register_mock.assert_not_called()
         assert len(caplog.records) == 1
-
-
-def _filter_marker() -> int | None:
-    return CheckpointCrud().get_checkpoint(CheckpointCrud.CHECKPOINT_BUILDER_DEPOSITS_FILTER)
 
 
 @contextmanager
