@@ -48,7 +48,7 @@ class NetworkValidatorsProcessor(EventProcessor):
     async def process_events(self, events: list[EventData], to_block: BlockNumber) -> None:
         validators, builder_deposits = await self._process_deposit_events(events)
         builder_deposits = _exclude_counted_builder_deposits(
-            builder_deposits, validators=validators, crud=NetworkValidatorCrud()
+            builder_deposits, validators=validators
         )
         if builder_deposits:
             logger.warning(
@@ -123,7 +123,7 @@ async def get_latest_deposits() -> tuple[Set[HexStr], list[BuilderDeposit]]:
     new_events = await validators_registry_contract.get_deposit_events(from_block=from_block)
     new_validators, builder_deposits = await process_network_validator_events(new_events)
     builder_deposits = _exclude_counted_builder_deposits(
-        builder_deposits, validators=new_validators, crud=NetworkValidatorCrud()
+        builder_deposits, validators=new_validators
     )
     return {v.public_key for v in new_validators}, builder_deposits
 
@@ -136,13 +136,9 @@ async def process_network_validator_events(
     Returns valid validators and builder deposits.
     Multiprocessing version works slowly on small blocks ranges.
 
-    A valid deposit with builder withdrawal credentials (0xB0):
-    - made before Glamsterdam is a builder deposit, not a validator:
-      - processed by the consensus layer before the fork, it takes a validator index
-      - still pending at the fork, it is onboarded as a builder,
-        see `onboard_builders_from_pending_deposits` in the Gloas fork spec
-      Builder deposits are resolved at the fork, see `src.validators.builders_onboarding`.
-    - made after Glamsterdam is a regular validator deposit
+    A valid 0xB0 deposit made before Glamsterdam is a builder deposit:
+    it may become a builder at the fork, see `src.validators.builders_onboarding`.
+    After Glamsterdam it is a regular validator deposit.
     """
     parsed_validators = [
         process_network_validator_event(event, settings.network_config.GENESIS_FORK_VERSION)
@@ -240,14 +236,15 @@ def create_event_scanner(processor: EventProcessor) -> EventScanner:
 def _exclude_counted_builder_deposits(
     builder_deposits: list[BuilderDeposit],
     validators: list[NetworkValidator],
-    crud: NetworkValidatorCrud,
 ) -> list[BuilderDeposit]:
     """
     Leaves out builder deposits for public keys that are already counted as validators:
     such a deposit tops up the validator, so the validator index is not affected.
     """
     counted_public_keys = {v.public_key for v in validators}
-    counted_public_keys |= crud.get_registered_public_keys([d.public_key for d in builder_deposits])
+    counted_public_keys |= NetworkValidatorCrud().get_registered_public_keys(
+        [d.public_key for d in builder_deposits]
+    )
     return [d for d in builder_deposits if d.public_key not in counted_public_keys]
 
 

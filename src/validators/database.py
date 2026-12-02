@@ -1,5 +1,4 @@
 import dataclasses
-import json
 import logging
 from contextlib import contextmanager
 from sqlite3 import Connection
@@ -53,8 +52,8 @@ class NetworkValidatorCrud(_ConnectionCrud):
         with self._connect() as conn:
             rows = conn.execute(
                 f'''SELECT public_key FROM {self.NETWORK_VALIDATORS_TABLE}
-                    WHERE public_key IN (SELECT value FROM json_each(?))''',
-                (json.dumps(public_keys),),
+                    WHERE public_key IN ({','.join(['?'] * len(public_keys))})''',
+                public_keys,
             ).fetchall()
         return {row[0] for row in rows}
 
