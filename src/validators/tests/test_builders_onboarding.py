@@ -76,8 +76,15 @@ class TestGetValidatorsStartIndex:
         ):
             await get_validators_start_index()
 
-        # One log request for both checks
-        events_mock.assert_awaited_once()
+        events_mock.assert_not_awaited()
+
+    async def test_raises_for_saved_builder_deposit_with_empty_tail(self):
+        save_builder_deposit(BlockNumber(10))
+
+        with _patch_current_slot(FORK_SLOT - 1), patch_tail_events([]), pytest.raises(
+            ValidatorIndexUnknownError
+        ):
+            await get_validators_start_index()
 
     async def test_post_fork_builder_credentials_do_not_block(self):
         CheckpointCrud().update_checkpoint(

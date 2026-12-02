@@ -52,11 +52,6 @@ logger = logging.getLogger(__name__)
 # 4-byte block number + 20-byte vault address + 48-byte public key
 VAULT_VALIDATOR_RECORD_SIZE = 72
 
-_INDEX_UNKNOWN_WARNING = (
-    'Skipping validators registration: the next validator index is unknown '
-    'until builder deposits are onboarded at the Glamsterdam fork.'
-)
-
 
 class ValidatorRegistrationSubtask:
     def __init__(
@@ -219,7 +214,10 @@ async def register_new_validators(
         return await _register_new_validators(vault_assets, harvest_params, keystore, relayer)
     except ValidatorIndexUnknownError:
         # The next validator index is unknown, wait for the next cycle
-        logger.warning(_INDEX_UNKNOWN_WARNING)
+        logger.warning(
+            'Skipping validators registration: the next validator index is unknown '
+            'until builder deposits are onboarded at the Glamsterdam fork.'
+        )
         return None
 
 
@@ -238,8 +236,7 @@ async def _register_new_validators(
 
     # Cheap check, avoids the keystore and relayer work while the database already says blocked
     if is_validator_approvals_blocked():
-        logger.warning(_INDEX_UNKNOWN_WARNING)
-        return None
+        raise ValidatorIndexUnknownError()
 
     # get latest config
     protocol_config = await get_protocol_config()

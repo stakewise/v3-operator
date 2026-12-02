@@ -60,7 +60,7 @@ def compounding_creds(fake_settings) -> str:
 
 
 @pytest.fixture
-def fork_epoch(monkeypatch) -> int:
+def fork_epoch(monkeypatch, fake_settings) -> int:
     """Schedules Glamsterdam at `FORK_EPOCH`."""
     monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
     return FORK_EPOCH

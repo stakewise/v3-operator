@@ -23,8 +23,11 @@ async def get_validators_start_index() -> int:
     Raises `ValidatorIndexUnknownError` while the index is unknown:
     approvals are blocked, or there are builder deposits not yet saved by the scanner.
     """
+    if is_validator_approvals_blocked():
+        raise ValidatorIndexUnknownError()
+
     latest_public_keys, latest_builder_deposits = await get_latest_deposits()
-    if latest_builder_deposits or is_validator_approvals_blocked():
+    if latest_builder_deposits:
         raise ValidatorIndexUnknownError()
     return NetworkValidatorCrud().get_next_validator_index(list(latest_public_keys))
 

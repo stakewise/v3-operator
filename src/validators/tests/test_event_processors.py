@@ -89,19 +89,14 @@ class TestNetworkValidatorsProcessorFromBlock:
 
 
 class TestNetworkValidatorsProcessorProcessEvents:
-    async def test_checkpoint_advances_without_validators(
-        self,
-        network_validator_crud,
-        checkpoint_crud,
-        builder_deposit_crud,
-        network_validators_processor,
-    ):
+    @pytest.mark.usefixtures('validators_db')
+    async def test_checkpoint_advances_without_validators(self, network_validators_processor):
         to_block = BlockNumber(NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK + 100)
 
         await network_validators_processor.process_events([], to_block)
 
         assert await network_validators_processor.get_from_block() == to_block + 1
-        assert network_validator_crud.get_last_network_validator() is None
+        assert NetworkValidatorCrud().get_last_network_validator() is None
 
 
 class TestVaultValidatorsProcessorFromBlock:
