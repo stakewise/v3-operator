@@ -33,6 +33,7 @@ from src.redemptions.contracts import os_token_redeemer_contract
 from src.redemptions.execution import (
     format_os_token_shares,
     simulate_redeem_position,
+    simulate_redeem_sub_vaults_assets,
     tx_process_exit_queue,
     tx_redeem_position,
     tx_redeem_sub_vaults_assets,
@@ -426,8 +427,10 @@ async def _redeem_meta_vault_sub_vaults(
     """Redeem assets from the meta vault's sub vaults so it can cover ``assets_to_redeem``.
 
     Nested meta vaults are redeemed bottom-up, so their withdrawable assets are
-    topped up before the parent meta vault redeems from them. Stops at the first
-    failed transaction.
+    topped up before the parent meta vault redeems from them. Each transaction is
+    simulated first and skipped when it would redeem nothing, e.g. while the sub
+    vaults have no withdrawable assets. Stops at the first failed simulation or
+    transaction.
 
     Returns ``True`` when at least one transaction succeeded; execution endpoints
     are then synced to its receipt block.
@@ -448,6 +451,17 @@ async def _redeem_meta_vault_sub_vaults(
 
     last_receipt_block: BlockNumber | None = None
     for redemption in redeem_order:
+        redeemed_assets = await simulate_redeem_sub_vaults_assets(
+            redemption.vault, redemption.assets
+        )
+        if redeemed_assets is None:
+            break
+        if redeemed_assets == 0:
+            logger.info(
+                'Skipping redeemSubVaultsAssets for meta vault %s: nothing to redeem',
+                redemption.vault,
+            )
+            continue
         receipt_block = await tx_redeem_sub_vaults_assets(redemption.vault, redemption.assets)
         if receipt_block is None:
             break
