@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from math import ceil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hexbytes import HexBytes
 from web3 import Web3
@@ -333,12 +333,35 @@ async def simulate_checked(
     Returns `True` when the call would succeed. On revert or call error,
     logs the error the same way as `transact_checked` and returns `False`.
     """
+    succeeded, _ = await simulate_checked_result(
+        tx_function,
+        contract=contract,
+        action=action,
+        tx_params=tx_params,
+        revert_hint=revert_hint,
+    )
+    return succeeded
+
+
+async def simulate_checked_result(
+    tx_function: AsyncContractFunction,
+    *,
+    contract: 'ErrorMixin',
+    action: str,
+    tx_params: TxParams | None = None,
+    revert_hint: str = '',
+) -> tuple[bool, Any]:
+    """Like `simulate_checked`, but also returns the decoded call result.
+
+    Returns `(True, result)` when the call would succeed. On revert or call error,
+    logs the error the same way as `transact_checked` and returns `(False, None)`.
+    """
     try:
-        await tx_function.call(tx_params)
+        result = await tx_function.call(tx_params)
     except Exception as e:  # pylint: disable=broad-except
         _log_tx_error(e, contract=contract, action=action, revert_hint=revert_hint)
-        return False
-    return True
+        return False, None
+    return True, result
 
 
 def _log_tx_error(e: Exception, *, contract: 'ErrorMixin', action: str, revert_hint: str) -> None:

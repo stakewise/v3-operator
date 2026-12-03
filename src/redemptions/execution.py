@@ -11,7 +11,11 @@ from web3.types import Wei
 from src.common.contracts import VaultContract, multicall_contract
 from src.common.execution import wait_for_execution_endpoints_synced
 from src.common.harvest import get_multiple_harvest_params
-from src.common.transaction import simulate_checked, transact_checked
+from src.common.transaction import (
+    simulate_checked,
+    simulate_checked_result,
+    transact_checked,
+)
 from src.common.utils import error_verbose, format_error
 from src.config.settings import MULTICALL_CHUNK_SIZE, settings
 from src.meta_vault.graph import graph_get_vaults
@@ -143,6 +147,28 @@ async def tx_process_exit_queue() -> None:
 
     tx_hash = Web3.to_hex(tx_receipt['transactionHash'])
     logger.info('processExitQueue confirmed. Tx Hash: %s', tx_hash)
+
+
+async def simulate_redeem_sub_vaults_assets(
+    meta_vault: ChecksumAddress, assets_to_redeem: Wei
+) -> Wei | None:
+    """Simulate redeemSubVaultsAssets() on the redeemer contract via ``.call()``.
+
+    Returns the assets the call would redeem from the meta vault's sub vaults,
+    or ``None`` when it would revert. The contract does not revert when the sub
+    vaults have no withdrawable assets: it redeems zero instead.
+    """
+    tx_function = os_token_redeemer_contract.contract.functions.redeemSubVaultsAssets(
+        meta_vault, assets_to_redeem
+    )
+    succeeded, redeemed_assets = await simulate_checked_result(
+        tx_function,
+        contract=os_token_redeemer_contract,
+        action=f'simulate redeem sub vaults assets for meta vault {meta_vault}',
+    )
+    if not succeeded:
+        return None
+    return Wei(redeemed_assets)
 
 
 async def tx_redeem_sub_vaults_assets(

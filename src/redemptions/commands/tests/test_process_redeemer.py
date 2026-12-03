@@ -332,6 +332,80 @@ class TestRedeemPositions:
         assert mocks['submit_mock'].await_count == 1
         assert _submitted_position(mocks).shares_to_redeem < Wei(100)
 
+    async def test_meta_vault_sub_vaults_nothing_to_redeem_skips_tx(self) -> None:
+        """redeemSubVaultsAssets does not revert when sub vaults are illiquid, it redeems 0.
+        The no-op tx is skipped and the position is capped by current withdrawable assets."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(return_value=Wei(100))
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+            simulate_sub_vaults_results=[Wei(0)],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['simulate_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
+        mocks['wait_synced'].assert_not_called()
+        assert get_withdrawable.await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem < Wei(100)
+
+    async def test_nested_meta_vault_nothing_to_redeem_parent_still_redeemed(self) -> None:
+        """A nested meta vault with nothing to redeem is skipped, its parent is still topped up."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(side_effect=[Wei(100), Wei(10000)])
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault in (META_VAULT_1, META_VAULT_2),
+            sub_vaults_redemptions={
+                META_VAULT_1: [SubVaultRedemption(META_VAULT_2, Wei(200))],
+            },
+            simulate_sub_vaults_results=[Wei(0), Wei(400)],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['simulate_sub_vaults_mock'].await_args_list == [
+            ((META_VAULT_2, Wei(200)),),
+            ((META_VAULT_1, Wei(500)),),
+        ]
+        mocks['redeem_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
+        mocks['wait_synced'].assert_awaited_once_with(BlockNumber(200))
+        assert _submitted_position(mocks).shares_to_redeem == Wei(500)
+
+    async def test_meta_vault_sub_vaults_simulation_revert_stops_redemption(self) -> None:
+        """A reverting simulation stops the top-up without sending a tx."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(100),
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+            simulate_sub_vaults_results=[None],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
+        mocks['wait_synced'].assert_not_called()
+        assert _submitted_position(mocks).shares_to_redeem < Wei(100)
+
     async def test_meta_vault_dry_run_skips_sub_vaults_redemption(self) -> None:
         pos = make_position(vault=META_VAULT_1, processed_shares=500)
 
@@ -640,6 +714,7 @@ def _mock_redeem_positions(
     min_capped_redeem_assets: int = 1,
     sub_vaults_redemptions: dict[ChecksumAddress, list[SubVaultRedemption]] | None = None,
     redeem_sub_vaults_results: list[BlockNumber | None] | None = None,
+    simulate_sub_vaults_results: list[Wei | None] | None = None,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Mock setup for redeem_positions tests.
 
@@ -661,6 +736,8 @@ def _mock_redeem_positions(
     ``sub_vaults_redemptions`` maps a meta vault to its calculateSubVaultsRedemptions result.
     ``redeem_sub_vaults_results`` controls per-call receipt blocks of
     tx_redeem_sub_vaults_assets; ``None`` models a failed tx. Defaults to block 200.
+    ``simulate_sub_vaults_results`` controls per-call results of
+    simulate_redeem_sub_vaults_assets; ``None`` models a revert. Defaults to 1 wei redeemed.
     """
     if isinstance(withdrawable, AsyncMock):
         get_withdrawable = withdrawable
@@ -689,6 +766,10 @@ def _mock_redeem_positions(
         redeem_sub_vaults_mock = AsyncMock(side_effect=redeem_sub_vaults_results)
     else:
         redeem_sub_vaults_mock = AsyncMock(return_value=BlockNumber(200))
+    if simulate_sub_vaults_results is not None:
+        simulate_sub_vaults_mock = AsyncMock(side_effect=simulate_sub_vaults_results)
+    else:
+        simulate_sub_vaults_mock = AsyncMock(return_value=Wei(1))
     wait_synced = AsyncMock()
 
     vault_contract = MagicMock()
@@ -717,6 +798,10 @@ def _mock_redeem_positions(
         patch(f'{MODULE}.is_meta_vault', new=is_meta_vault_mock),
         patch(f'{MODULE}.get_sub_vaults_redemptions', new=get_sub_vaults_redemptions_mock),
         patch(f'{MODULE}.tx_redeem_sub_vaults_assets', new=redeem_sub_vaults_mock),
+        patch(
+            f'{MODULE}.simulate_redeem_sub_vaults_assets',
+            new=simulate_sub_vaults_mock,
+        ),
         patch(f'{MODULE}.wait_for_execution_endpoints_synced', new=wait_synced),
         patch(f'{MODULE}.VaultContract', return_value=vault_contract),
         patch(
@@ -732,6 +817,7 @@ def _mock_redeem_positions(
             'simulate_mock': simulate_mock,
             'get_withdrawable': get_withdrawable,
             'redeem_sub_vaults_mock': redeem_sub_vaults_mock,
+            'simulate_sub_vaults_mock': simulate_sub_vaults_mock,
             'wait_synced': wait_synced,
         }
 
