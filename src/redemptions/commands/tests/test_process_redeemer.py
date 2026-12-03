@@ -93,6 +93,51 @@ class TestRedeemPositions:
         assert grown_converter.to_assets(shares) <= withdrawable
         assert grown_converter.to_assets(converter.to_shares(withdrawable)) > withdrawable
 
+    @pytest.mark.parametrize(
+        'assets_to_redeem',
+        [
+            pytest.param(10**18, id='equal-to-withdrawable'),
+            pytest.param(10**18 - 1, id='just-below-withdrawable'),
+            pytest.param(10**18 - 10**14 + 1, id='just-above-haircut'),
+        ],
+    )
+    async def test_position_within_haircut_of_withdrawable_capped(
+        self, assets_to_redeem: int
+    ) -> None:
+        """A position worth less than the withdrawable assets, but more than withdrawable
+        minus the haircut, is capped: redeemed in full it would leave no room for rate growth."""
+        position = make_position(
+            leaf_shares=assets_to_redeem, processed_shares=0, shares_to_redeem=assets_to_redeem
+        )
+        withdrawable = Wei(10**18)
+
+        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        haircut_assets = withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000
+        assert _submitted_position(mocks).shares_to_redeem == Wei(haircut_assets)
+
+    async def test_position_within_haircut_redeemed_in_full(self) -> None:
+        """A position worth at most withdrawable minus the haircut is not capped."""
+        withdrawable = Wei(10**18)
+        shares = withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000
+        position = make_position(leaf_shares=shares, processed_shares=0, shares_to_redeem=shares)
+
+        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert _submitted_position(mocks).shares_to_redeem == Wei(shares)
+
     async def test_capped_position_below_min_assets_skipped(self) -> None:
         """A capped redemption below MIN_CAPPED_REDEEM_ASSETS is dust left by the haircut."""
         position = make_position(leaf_shares=10**21, processed_shares=0, shares_to_redeem=10**21)
