@@ -9,7 +9,6 @@ from web3.types import Wei
 
 from src.common.contracts import VaultContract
 from src.common.utils import format_error
-from src.config.networks import ZERO_CHECKSUM_ADDRESS
 from src.meta_vault.contracts import MetaVaultContract, SubVaultsRegistryContract
 from src.meta_vault.typings import SubVaultRedemption
 
@@ -73,10 +72,8 @@ async def _calculate_sub_vaults_redemptions(
         reason = None
         if isinstance(e, ContractCustomError) and e.data:
             # The call reverts in the sub vaults registry. Decoding needs only its ABI,
-            # so the registry address is not looked up.
-            reason = SubVaultsRegistryContract(ZERO_CHECKSUM_ADDRESS).decode_custom_error(
-                str(e.data)
-            )
+            # so no address is passed.
+            reason = SubVaultsRegistryContract().decode_custom_error(str(e.data))
         logger.warning(
             'Skipping sub vaults redemptions of meta vault %s: '
             'calculateSubVaultsRedemptions reverted with %s',
