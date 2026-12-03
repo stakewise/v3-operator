@@ -16,6 +16,7 @@ from src.common.execution import check_gas_price
 from src.common.graph import wait_for_graph_node_sync
 from src.common.tasks import BaseTask
 from src.common.typings import ExitRequest
+from src.common.utils import error_verbose, format_error
 from src.config.settings import settings
 from src.meta_vault.contracts import (
     MetaVaultContract,
@@ -48,39 +49,25 @@ class ProcessMetaVaultTask(BaseTask):
     async def process_block(self, interrupt_handler: InterruptHandler) -> None:
         """
         Processes each meta vault in the configured list.
-        For each vault:
-        - Updates the state for the entire meta vault tree.
-        - Deposits to sub vaults if there are withdrawable assets.
+        - Updates the state for the entire tree of each meta vault.
+        - Deposits to sub vaults of each updated tree if there are withdrawable assets.
         """
         # check current gas prices
         if not await check_gas_price():
             return
 
-        for vault in self.vaults:
+        updated_meta_vaults = await update_meta_vaults_state(self.vaults)
+
+        for vault in updated_meta_vaults:
             # Refresh the meta vaults map to include updates
             # made by previous meta vault transactions
             logger.info('Fetching meta vaults')
             meta_vaults_map = await graph_get_vaults(
                 is_meta_vault=True,
             )
-            root_meta_vault = meta_vaults_map.get(vault)
-            if root_meta_vault is None:
-                logger.error('Meta vault %s not found in subgraph', vault)
-                continue
-            if not is_meta_vault_upgraded_to_release(
-                network=settings.network,
-                vault_address=vault,
-                vault_version=root_meta_vault.version,
-                release_version=ContractReleaseVersion.V5,
-            ):
-                logger.warning(
-                    'Meta vault %s is not upgraded to contracts release v5, skipping processing',
-                    vault,
-                )
-                continue
             try:
-                await process_meta_vault_tree(
-                    root_meta_vault=root_meta_vault, meta_vaults_map=meta_vaults_map
+                await deposit_to_meta_vault_tree(
+                    root_meta_vault=meta_vaults_map[vault], meta_vaults_map=meta_vaults_map
                 )
             except Exception:
                 logger.exception('Failed to process meta vault tree for vault %s', vault)
@@ -92,44 +79,85 @@ class ProcessMetaVaultTask(BaseTask):
             await claim_reward_splitters(vaults=self.vaults, update_vault_state=False)
 
 
-async def process_meta_vault_tree(
+async def update_meta_vaults_state(meta_vaults: list[ChecksumAddress]) -> list[ChecksumAddress]:
+    """
+    Update state of every meta vault tree in ``meta_vaults``, bottom-up.
+    Failures are logged and leave the meta vault stale.
+    Returns the meta vaults whose tree state was updated.
+    """
+    updated_meta_vaults: list[ChecksumAddress] = []
+    for vault in meta_vaults:
+        # Refresh the meta vaults map to include updates
+        # made by previous meta vault transactions
+        logger.info('Fetching meta vaults')
+        meta_vaults_map = await graph_get_vaults(
+            is_meta_vault=True,
+        )
+        root_meta_vault = meta_vaults_map.get(vault)
+        if root_meta_vault is None:
+            logger.error('Meta vault %s not found in subgraph', vault)
+            continue
+        if not is_meta_vault_upgraded_to_release(
+            network=settings.network,
+            vault_address=vault,
+            vault_version=root_meta_vault.version,
+            release_version=ContractReleaseVersion.V5,
+        ):
+            logger.warning(
+                'Meta vault %s is not upgraded to contracts release v5, skipping processing',
+                vault,
+            )
+            continue
+        if not root_meta_vault.sub_vaults:
+            logger.info('Meta vault %s has no sub vaults. Skipping.', vault)
+            continue
+
+        logger.info('Processing meta vault: %s', vault)
+        try:
+            await meta_vault_tree_update_state(
+                root_meta_vault=root_meta_vault,
+                meta_vaults_map=meta_vaults_map,
+            )
+        except ClaimDelayNotPassedException as e:
+            _log_claim_delay_not_passed(meta_vault=vault, e=e)
+            continue
+        except Exception as e:  # pylint: disable=broad-except
+            error_verbose(
+                'Failed to update meta vault tree state for vault %s: %s', vault, format_error(e)
+            )
+            continue
+        updated_meta_vaults.append(vault)
+    return updated_meta_vaults
+
+
+def _log_claim_delay_not_passed(
+    meta_vault: ChecksumAddress, e: ClaimDelayNotPassedException
+) -> None:
+    if time.time() > e.exit_request.timestamp + EXIT_REQUEST_OVERDUE_SECONDS:
+        logger.error(
+            'Can not process meta vault %s because exit request with position ticket %s '
+            'in vault %s is still not claimable although the claim delay has passed',
+            meta_vault,
+            e.exit_request.position_ticket,
+            e.exit_request.vault,
+        )
+    else:
+        logger.warning(
+            'Can not process meta vault %s because claim delay for exit request with '
+            'position ticket %s in vault %s has not passed yet',
+            meta_vault,
+            e.exit_request.position_ticket,
+            e.exit_request.vault,
+        )
+
+
+async def deposit_to_meta_vault_tree(
     root_meta_vault: Vault,
     meta_vaults_map: dict[ChecksumAddress, Vault],
 ) -> None:
     """
-    Process a single meta vault tree: update state and deposit to sub vaults.
+    Deposit to sub vaults for a single meta vault tree with up-to-date state.
     """
-    logger.info('Processing meta vault: %s', root_meta_vault.address)
-
-    if not root_meta_vault.sub_vaults:
-        logger.info('Meta vault %s has no sub vaults. Skipping.', root_meta_vault.address)
-        return
-
-    # Update the state for the entire meta vault tree
-    try:
-        await meta_vault_tree_update_state(
-            root_meta_vault=root_meta_vault,
-            meta_vaults_map=meta_vaults_map,
-        )
-    except ClaimDelayNotPassedException as e:
-        if time.time() > e.exit_request.timestamp + EXIT_REQUEST_OVERDUE_SECONDS:
-            logger.error(
-                'Can not process meta vault %s because exit request with position ticket %s '
-                'in vault %s is still not claimable although the claim delay has passed',
-                root_meta_vault.address,
-                e.exit_request.position_ticket,
-                e.exit_request.vault,
-            )
-        else:
-            logger.warning(
-                'Can not process meta vault %s because claim delay for exit request with '
-                'position ticket %s in vault %s has not passed yet',
-                root_meta_vault.address,
-                e.exit_request.position_ticket,
-                e.exit_request.vault,
-            )
-        return
-
     # Deposit to sub vaults for the entire meta vault tree (top-down order)
     meta_vault_addresses = get_meta_vault_addresses_bottom_up(
         root_meta_vault=root_meta_vault,

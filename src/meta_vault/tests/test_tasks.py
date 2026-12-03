@@ -16,10 +16,12 @@ from src.meta_vault.tasks import (
     ProcessMetaVaultTask,
     meta_vault_tree_update_state,
     multicall_contract,
-    process_meta_vault_tree,
+    update_meta_vaults_state,
 )
 from src.meta_vault.tests.factories import create_exit_request, create_vault
 from src.meta_vault.typings import Vault
+
+META_VAULT = faker.eth_address()
 
 
 @pytest.mark.usefixtures('fake_settings', 'setup_test_clients')
@@ -162,40 +164,92 @@ class TestProcessMetaVaultFeeSplitterClaim:
             yield claim_mock
 
 
-class TestProcessMetaVaultTreeClaimDelay:
+@pytest.mark.usefixtures('fake_settings')
+class TestUpdateMetaVaultsState:
+    async def test_no_meta_vaults(self):
+        with self._patch() as mocks:
+            result = await update_meta_vaults_state([])
+        assert result == []
+        mocks['graph_get_vaults'].assert_not_awaited()
+
+    async def test_updates_meta_vault_tree(self):
+        with self._patch() as mocks:
+            result = await update_meta_vaults_state([META_VAULT])
+        assert result == [META_VAULT]
+        mocks['tree_update'].assert_awaited_once()
+        assert mocks['tree_update'].await_args.kwargs['root_meta_vault'].address == META_VAULT
+
+    async def test_skips_meta_vault_missing_in_subgraph(self):
+        with self._patch(in_subgraph=False) as mocks:
+            result = await update_meta_vaults_state([META_VAULT])
+        assert result == []
+        mocks['tree_update'].assert_not_awaited()
+
+    async def test_skips_meta_vault_not_upgraded_to_v5(self):
+        with self._patch(upgraded=False) as mocks:
+            result = await update_meta_vaults_state([META_VAULT])
+        assert result == []
+        mocks['tree_update'].assert_not_awaited()
+
+    async def test_skips_meta_vault_without_sub_vaults(self):
+        with self._patch(sub_vaults=[]) as mocks:
+            result = await update_meta_vaults_state([META_VAULT])
+        assert result == []
+        mocks['tree_update'].assert_not_awaited()
+
+    async def test_failure_does_not_raise(self):
+        """A failed tree update leaves the meta vault stale and continues with the rest."""
+        with self._patch(tree_update_exception=RuntimeError('boom')) as mocks:
+            result = await update_meta_vaults_state([META_VAULT, META_VAULT])
+        assert result == []
+        assert mocks['tree_update'].await_count == 2
+
     @pytest.mark.parametrize(
         ('seconds_until_overdue', 'expected_level'),
         [(600, logging.WARNING), (-600, logging.ERROR)],
     )
-    async def test_log_level(
+    async def test_claim_delay_log_level(
         self,
         seconds_until_overdue: int,
         expected_level: int,
         caplog: pytest.LogCaptureFixture,
     ):
-        # Arrange
-        meta_vault = create_vault(is_meta_vault=True, sub_vaults_count=1)
         exit_request = create_exit_request(
             timestamp=int(time.time()) - EXIT_REQUEST_OVERDUE_SECONDS + seconds_until_overdue
         )
-
-        # Act
         with (
-            mock.patch(
-                'src.meta_vault.tasks.meta_vault_tree_update_state',
-                side_effect=ClaimDelayNotPassedException(exit_request),
-            ),
-            mock.patch('src.meta_vault.tasks.process_deposit_to_sub_vaults') as deposit_mock,
+            self._patch(tree_update_exception=ClaimDelayNotPassedException(exit_request)),
             caplog.at_level(logging.WARNING, logger='src.meta_vault.tasks'),
         ):
-            await process_meta_vault_tree(
-                root_meta_vault=meta_vault,
-                meta_vaults_map={meta_vault.address: meta_vault},
-            )
+            result = await update_meta_vaults_state([META_VAULT])
 
-        # Assert
+        assert result == []
         assert [record.levelno for record in caplog.records] == [expected_level]
-        deposit_mock.assert_not_called()
+
+    @contextmanager
+    def _patch(
+        self,
+        in_subgraph: bool = True,
+        upgraded: bool = True,
+        sub_vaults: list | None = None,
+        tree_update_exception: BaseException | None = None,
+    ):
+        meta_vault = mock.MagicMock()
+        meta_vault.address = META_VAULT
+        meta_vault.version = 6
+        meta_vault.sub_vaults = sub_vaults if sub_vaults is not None else [faker.eth_address()]
+        graph_get_vaults = mock.AsyncMock(
+            return_value={META_VAULT: meta_vault} if in_subgraph else {}
+        )
+        tree_update = mock.AsyncMock(side_effect=tree_update_exception)
+        with (
+            mock.patch('src.meta_vault.tasks.graph_get_vaults', new=graph_get_vaults),
+            mock.patch(
+                'src.meta_vault.tasks.is_meta_vault_upgraded_to_release', return_value=upgraded
+            ),
+            mock.patch('src.meta_vault.tasks.meta_vault_tree_update_state', new=tree_update),
+        ):
+            yield {'graph_get_vaults': graph_get_vaults, 'tree_update': tree_update}
 
 
 class GraphMock:
