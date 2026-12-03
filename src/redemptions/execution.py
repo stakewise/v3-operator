@@ -2,8 +2,6 @@ import logging
 from itertools import batched
 
 from eth_typing import BlockNumber, ChecksumAddress, HexStr
-from sw_utils import is_meta_vault_upgraded_to_release
-from sw_utils.networks import ContractReleaseVersion
 from web3 import Web3
 from web3.contract.async_contract import AsyncContractFunction
 from web3.types import Wei
@@ -16,11 +14,9 @@ from src.common.transaction import (
     simulate_checked_result,
     transact_checked,
 )
-from src.common.utils import error_verbose, format_error
 from src.config.settings import MULTICALL_CHUNK_SIZE, settings
-from src.meta_vault.graph import graph_get_vaults
 from src.meta_vault.service import is_meta_vault
-from src.meta_vault.tasks import meta_vault_tree_update_state
+from src.meta_vault.tasks import update_meta_vaults_state
 from src.redemptions.contracts import os_token_redeemer_contract
 from src.redemptions.merkle_tree import PositionsMerkleTree
 from src.redemptions.typings import OsTokenPosition
@@ -86,39 +82,6 @@ async def update_vaults_state(
             return False
 
     return True
-
-
-async def update_meta_vaults_state(meta_vaults: list[ChecksumAddress]) -> None:
-    """Update state of every meta vault tree in ``meta_vaults``, bottom-up.
-    Failures are logged and leave the meta vault stale."""
-    if not meta_vaults:
-        return
-
-    meta_vaults_map = await graph_get_vaults(is_meta_vault=True)
-    for vault in meta_vaults:
-        root_meta_vault = meta_vaults_map.get(vault)
-        if root_meta_vault is None:
-            logger.error('Meta vault %s not found in subgraph', vault)
-            continue
-        if not is_meta_vault_upgraded_to_release(
-            network=settings.network,
-            vault_address=vault,
-            vault_version=root_meta_vault.version,
-            release_version=ContractReleaseVersion.V5,
-        ):
-            logger.warning('Meta vault %s is not upgraded to contracts release v5', vault)
-            continue
-        if not root_meta_vault.sub_vaults:
-            continue
-        try:
-            await meta_vault_tree_update_state(
-                root_meta_vault=root_meta_vault,
-                meta_vaults_map=meta_vaults_map,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            error_verbose(
-                'Failed to update meta vault tree state for vault %s: %s', vault, format_error(e)
-            )
 
 
 async def tx_update_vaults_state(calls: list[tuple[ChecksumAddress, HexStr]]) -> HexStr | None:
