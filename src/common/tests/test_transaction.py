@@ -14,6 +14,7 @@ from src.common.transaction import (
     TransactionManager,
     _is_fee_too_low_error,
     simulate_checked,
+    simulate_checked_result,
     transact_checked,
 )
 
@@ -372,6 +373,25 @@ class TestSimulateChecked:
         result = await simulate_checked(tx_function, contract=mock.Mock(), action='do stuff')
 
         assert result is False
+
+
+@pytest.mark.usefixtures('fake_settings')
+class TestSimulateCheckedResult:
+    async def test_success_returns_call_result(self) -> None:
+        tx_function = mock.Mock(call=mock.AsyncMock(return_value=42))
+        result = await simulate_checked_result(tx_function, contract=mock.Mock(), action='do stuff')
+
+        assert result == (True, 42)
+
+    async def test_revert_returns_false_and_none(self) -> None:
+        contract = mock.Mock()
+        contract.decode_custom_error = mock.Mock(return_value='InvalidAssets()')
+        tx_function = mock.Mock(
+            call=mock.AsyncMock(side_effect=ContractCustomError('reverted', data='0xdeadbeef'))
+        )
+        result = await simulate_checked_result(tx_function, contract=contract, action='do stuff')
+
+        assert result == (False, None)
 
 
 @pytest.mark.parametrize(

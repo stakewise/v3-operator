@@ -8,11 +8,13 @@ from hexbytes import HexBytes
 from sw_utils.networks import GNOSIS, MAINNET
 from web3 import Web3
 from web3.exceptions import ContractCustomError
+from web3.types import Wei
 
 from src.common.tests.utils import patch_settings
 from src.redemptions.execution import (
     format_os_token_shares,
     simulate_redeem_position,
+    simulate_redeem_sub_vaults_assets,
     tx_process_exit_queue,
     tx_redeem_position,
     tx_redeem_sub_vaults_assets,
@@ -257,6 +259,30 @@ class TestTxRedeemSubVaultsAssets:
     async def test_failure_returns_none(self) -> None:
         with _mock_tx_redeem_sub_vaults_assets(tx_status=0):
             result = await tx_redeem_sub_vaults_assets(META_VAULT, Web3.to_wei(1, 'ether'))
+        assert result is None
+
+
+class TestSimulateRedeemSubVaultsAssets:
+    async def test_success_returns_redeemed_assets(self) -> None:
+        mock_redeemer = MagicMock()
+        redeem_fn = mock_redeemer.contract.functions.redeemSubVaultsAssets
+        simulate = AsyncMock(return_value=(True, 400))
+        with (
+            patch(f'{MODULE}.os_token_redeemer_contract', new=mock_redeemer),
+            patch(f'{MODULE}.simulate_checked_result', new=simulate),
+        ):
+            result = await simulate_redeem_sub_vaults_assets(META_VAULT, Wei(500))
+        assert result == Wei(400)
+        redeem_fn.assert_called_once_with(META_VAULT, Wei(500))
+        assert simulate.await_args is not None
+        assert simulate.await_args.kwargs['contract'] is mock_redeemer
+
+    async def test_revert_returns_none(self) -> None:
+        with (
+            patch(f'{MODULE}.os_token_redeemer_contract', new=MagicMock()),
+            patch(f'{MODULE}.simulate_checked_result', new=AsyncMock(return_value=(False, None))),
+        ):
+            result = await simulate_redeem_sub_vaults_assets(META_VAULT, Wei(500))
         assert result is None
 
 
