@@ -56,13 +56,11 @@ DEFAULT_INTERVAL = 60  # 1 minute
 DEFAULT_MIN_QUEUED_ASSETS = Web3.to_wei(0.1, 'ether')
 DEFAULT_MIN_QUEUED_ASSETS_GWEI = Web3.from_wei(DEFAULT_MIN_QUEUED_ASSETS, 'gwei')
 
-# Haircut (0.01%) applied when a position is capped to a vault's withdrawable assets.
+# Haircut (0.01%): redemptions are capped at a vault's withdrawable assets minus the haircut.
 #
 # Why:
-# - The osToken rate grows every second.
-# - Shares worth exactly the withdrawable assets when the redeemable shares are
-#   calculated are worth more on tx inclusion, so the vault reverts with
-#   InvalidReceivedAssets.
+# - The osToken rate grows every second, so shares are worth more on tx inclusion than
+#   when calculated. Without a margin the vault reverts with InvalidReceivedAssets.
 #
 # Why 1 bps:
 # - Covers ~1.5 days of rate growth at 2-3% APR (~9 hours at 10% APR).
@@ -393,8 +391,9 @@ async def redeem_positions(
             )
         withdrawable = vault_to_withdrawable[position.vault]
 
-        if withdrawable < assets_to_redeem:
-            assets_to_redeem = _apply_withdrawable_haircut(withdrawable)
+        max_assets_to_redeem = _apply_withdrawable_haircut(withdrawable)
+        if assets_to_redeem > max_assets_to_redeem:
+            assets_to_redeem = max_assets_to_redeem
             if assets_to_redeem < MIN_CAPPED_REDEEM_ASSETS:
                 logger.info(
                     'Skipping position index=%d: vault %s withdrawable assets are too low',
@@ -419,7 +418,7 @@ async def redeem_positions(
 
 
 def _apply_withdrawable_haircut(withdrawable: Wei) -> Wei:
-    """Assets to redeem when a position is capped by the vault's withdrawable assets."""
+    """Maximum assets to redeem from a vault with ``withdrawable`` assets."""
     return Wei(withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000)
 
 
