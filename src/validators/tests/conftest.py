@@ -1,11 +1,14 @@
 import pytest
 
+from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.database import (
+    BuilderDepositCrud,
     CheckpointCrud,
     NetworkValidatorCrud,
     VaultValidatorCrud,
 )
+from src.validators.tests.factories import FORK_EPOCH
 
 
 @pytest.fixture
@@ -31,6 +34,19 @@ def checkpoint_crud_no_setup(fake_settings):
 
 
 @pytest.fixture
+def builder_deposit_crud(fake_settings):
+    crud = BuilderDepositCrud()
+    crud.setup()
+    yield crud
+    settings.database.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def validators_db(network_validator_crud, checkpoint_crud, builder_deposit_crud) -> None:
+    """Network validators, builder deposits and checkpoints tables."""
+
+
+@pytest.fixture
 def vault_validator_crud(fake_settings):
     crud = VaultValidatorCrud()
     crud.setup()
@@ -41,3 +57,10 @@ def vault_validator_crud(fake_settings):
 @pytest.fixture
 def compounding_creds(fake_settings) -> str:
     return '0x02' + '00' * 11 + settings.vault[2:].lower()
+
+
+@pytest.fixture
+def fork_epoch(monkeypatch, fake_settings) -> int:
+    """Schedules Glamsterdam at `FORK_EPOCH`."""
+    monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
+    return FORK_EPOCH

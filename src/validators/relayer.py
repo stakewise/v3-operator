@@ -14,7 +14,7 @@ from web3.types import Gwei
 
 from src.common.clients import OPERATOR_USER_AGENT
 from src.config.settings import RELAYER_JWT_ALGORITHM, settings
-from src.validators.event_processors import get_validators_start_index
+from src.validators.builders_onboarding import get_validators_start_index
 from src.validators.typings import (
     ExitSignatureShards,
     RelayerInfoResponse,

@@ -21,6 +21,7 @@ from src.nodewise.commands.node_start import main as run_nodes
 from src.reward_splitter.tasks import SplitRewardTask
 from src.telemetry.tasks import TelemetryTask
 from src.validators.database import (
+    BuilderDepositCrud,
     CheckpointCrud,
     NetworkValidatorCrud,
     VaultValidatorCrud,
@@ -69,6 +70,7 @@ async def process() -> None:
         await metrics_server()
 
     NetworkValidatorCrud().setup()
+    BuilderDepositCrud().setup()
     VaultValidatorCrud().setup()
     CheckpointCrud().setup()
 
