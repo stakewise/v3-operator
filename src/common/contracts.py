@@ -24,6 +24,7 @@ from web3.contract.async_contract import (
 )
 from web3.types import BlockNumber, ChecksumAddress, EventData, TxReceipt, Wei
 
+from src.common.app_state import AppState
 from src.common.clients import execution_client as default_execution_client
 from src.common.transaction import transact_checked
 from src.common.typings import (
@@ -42,6 +43,7 @@ from src.validators.typings import V2ValidatorEventData
 from src.withdrawals.typings import WithdrawalEvent
 
 SOLIDITY_UINT256_MAX = 2**256 - 1
+REWARDS_UPDATE_CACHE_SIZE = 2
 
 
 class ContractWrapper:
@@ -464,33 +466,38 @@ class KeeperContract(ContractWrapper, ErrorMixin):
             to_block=to_block or await self.execution_client.eth.get_block_number(),
         )
 
+    async def get_rewards_nonce(self, block_number: BlockNumber | None = None) -> int:
+        """`rewardsNonce` is incremented in the same tx that emits `RewardsUpdated`."""
+        return await self.contract.functions.rewardsNonce().call(block_identifier=block_number)
+
     async def get_last_rewards_update(
         self, block_number: BlockNumber | None = None
     ) -> RewardVoteInfo | None:
-        """Fetches the last rewards update."""
+        """Fetches the last rewards update.
+
+        The result is cached in `AppState` by `rewardsNonce` (the last 2 nonces are kept,
+        as callers read both at the latest and at an older block), so the logs are scanned
+        only when the nonce is not cached yet. A cached event is returned even if it is
+        older than the one-month scan window: it is still the latest on-chain update
+        for that nonce. The nonce is read at the requested block, which may be unfinalized;
+        this is acceptable as the oracles' payload for a given nonce is deterministic.
+        `None` is never cached.
+        """
         to_block = block_number or await self.execution_client.eth.get_block_number()
-        # Rewards are updated regularly, so looking one month back is enough
-        # and avoids scanning all the way to the keeper genesis block.
-        approx_blocks_per_month = SECONDS_PER_MONTH // settings.network_config.SECONDS_PER_BLOCK
-        from_block = BlockNumber(
-            max(
-                settings.network_config.KEEPER_GENESIS_BLOCK,
-                to_block - approx_blocks_per_month,
-            )
-        )
-        last_event = await self._get_last_event(
-            self.events.RewardsUpdated,  # type: ignore
-            from_block=from_block,
-            to_block=to_block,
-        )
-        if not last_event:
+        nonce = await self.get_rewards_nonce(to_block)
+
+        cache = AppState().rewards_update_cache
+        if nonce in cache:
+            return cache[nonce]
+
+        rewards_update = await self._scan_last_rewards_update(to_block)
+        if rewards_update is None:
             return None
 
-        voting_info = RewardVoteInfo(
-            ipfs_hash=last_event['args']['rewardsIpfsHash'],
-            rewards_root=last_event['args']['rewardsRoot'],
-        )
-        return voting_info
+        cache[nonce] = rewards_update
+        for stale_nonce in sorted(cache)[:-REWARDS_UPDATE_CACHE_SIZE]:
+            del cache[stale_nonce]
+        return rewards_update
 
     async def get_exit_signatures_updated_event(
         self,
@@ -515,6 +522,29 @@ class KeeperContract(ContractWrapper, ErrorMixin):
     ) -> bool:
         return await self.contract.functions.canHarvest(vault_address).call(
             block_identifier=block_number
+        )
+
+    async def _scan_last_rewards_update(self, to_block: BlockNumber) -> RewardVoteInfo | None:
+        # Rewards are updated regularly, so looking one month back is enough
+        # and avoids scanning all the way to the keeper genesis block.
+        approx_blocks_per_month = SECONDS_PER_MONTH // settings.network_config.SECONDS_PER_BLOCK
+        from_block = BlockNumber(
+            max(
+                settings.network_config.KEEPER_GENESIS_BLOCK,
+                to_block - approx_blocks_per_month,
+            )
+        )
+        last_event = await self._get_last_event(
+            self.events.RewardsUpdated,  # type: ignore
+            from_block=from_block,
+            to_block=to_block,
+        )
+        if not last_event:
+            return None
+
+        return RewardVoteInfo(
+            ipfs_hash=last_event['args']['rewardsIpfsHash'],
+            rewards_root=last_event['args']['rewardsRoot'],
         )
 
 

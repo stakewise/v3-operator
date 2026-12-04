@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from eth_typing import BlockNumber
 
-from src.common.typings import Singleton
+from src.common.typings import RewardVoteInfo, Singleton
 
 
 @dataclass
@@ -26,3 +26,5 @@ class AppState(metaclass=Singleton):
         self.network_validators_block: BlockNumber | None = None
         self.exit_signature_update_cache = ExitSignatureUpdateCache()
         self.oracles_cache: OraclesCache | None = None
+        # Last rewards updates keyed by Keeper `rewardsNonce`; see `KeeperContract`.
+        self.rewards_update_cache: dict[int, RewardVoteInfo] = {}
