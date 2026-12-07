@@ -475,13 +475,8 @@ class KeeperContract(ContractWrapper, ErrorMixin):
     ) -> RewardVoteInfo | None:
         """Fetches the last rewards update.
 
-        The result is cached in `AppState` by `rewardsNonce` (the last 2 nonces are kept,
-        as callers read both at the latest and at an older block), so the logs are scanned
-        only when the nonce is not cached yet. A cached event is returned even if it is
-        older than the one-month scan window: it is still the latest on-chain update
-        for that nonce. The nonce is read at the requested block, which may be unfinalized;
-        this is acceptable as the oracles' payload for a given nonce is deterministic.
-        `None` is never cached.
+        Cached in `AppState` by `rewardsNonce` (last 2 nonces), so logs are scanned
+        only when the nonce changes. `None` is not cached.
         """
         to_block = block_number or await self.execution_client.eth.get_block_number()
         nonce = await self.get_rewards_nonce(to_block)
@@ -495,8 +490,9 @@ class KeeperContract(ContractWrapper, ErrorMixin):
             return None
 
         cache[nonce] = rewards_update
-        for stale_nonce in sorted(cache)[:-REWARDS_UPDATE_CACHE_SIZE]:
-            del cache[stale_nonce]
+        if len(cache) > REWARDS_UPDATE_CACHE_SIZE:
+            # entries are added one at a time, so dropping the oldest one is enough
+            del cache[min(cache)]
         return rewards_update
 
     async def get_exit_signatures_updated_event(
