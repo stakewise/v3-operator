@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from typing import Any
+
 from eth_typing import ChecksumAddress, HexStr
 from sw_utils.tests import faker
 from web3.types import Wei
@@ -32,7 +35,7 @@ def make_position(
     tests don't silently no-op when a caller forgets to set it.
 
     ``shares_to_redeem`` defaults to ``leaf_shares - processed_shares``
-    (i.e. unprocessed shares), mirroring what ``assign_shares_to_redeem`` would set
+    (i.e. unprocessed shares), mirroring what ``assign_shares_to_redeem_at_block`` would set
     before handing positions to ``redeem_positions``.  Pass an explicit value
     when testing the partial-fill or zero-withdrawable edge cases.
     """
@@ -55,3 +58,11 @@ def make_tree(
     """Build a positions merkle tree. Defaults to a single position so callers that
     only need a valid tree (e.g. when tx_redeem_position is mocked) can omit it."""
     return PositionsMerkleTree(positions or [make_position()], leaf_nonce=nonce)
+
+
+def make_async_gen(values: list[int]) -> Any:
+    async def _gen(*args: Any, **kwargs: Any) -> AsyncIterator[Wei]:
+        for v in values:
+            yield Wei(v)
+
+    return _gen

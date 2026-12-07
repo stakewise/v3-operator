@@ -50,7 +50,10 @@ from src.redemptions.os_token_converter import (
     OsTokenConverter,
     create_os_token_converter,
 )
-from src.redemptions.tasks import assign_shares_to_redeem, get_vault_os_token_position
+from src.redemptions.tasks import (
+    assign_shares_to_redeem_at_block,
+    get_vault_os_token_position,
+)
 from src.redemptions.typings import OsTokenPosition
 from src.validators.execution import get_withdrawable_assets
 
@@ -296,9 +299,10 @@ async def _redeem_os_token_positions(
         nonce=nonce, block_number=block_number
     )
     logger.info('Assigning shares to redeem')
-    os_token_positions = await assign_shares_to_redeem(
+    os_token_positions = await assign_shares_to_redeem_at_block(
         positions_with_processed_shares,
         total_redemption_shares=Wei(queued_shares),
+        block_number=block_number,
     )
     if not os_token_positions:
         logger.info('No redeemable positions found. Skipping to next interval.')
@@ -338,7 +342,7 @@ async def redeem_positions(
     dry_run: bool = False,
 ) -> None:
     """Redeem positions one by one, applying skips and caps on top of the shares_to_redeem
-    already assigned by assign_shares_to_redeem:
+    already assigned by assign_shares_to_redeem_at_block:
 
     - Positions on a vault already marked unharvested this round are skipped.
     - A live position with LTV > 1 is skipped.
