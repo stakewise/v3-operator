@@ -18,7 +18,6 @@ from src.redemptions.execution import (
     tx_process_exit_queue,
     tx_redeem_position,
     tx_redeem_sub_vaults_assets,
-    update_meta_vaults_state,
     update_vaults_state,
 )
 from src.redemptions.tests.factories import make_position, make_tree
@@ -213,40 +212,6 @@ class TestUpdateVaultsState:
         assert mocks['tx_aggregate'].await_count == 1
 
 
-class TestUpdateMetaVaultsState:
-    async def test_no_meta_vaults(self) -> None:
-        with _mock_update_meta_vaults_state() as mocks:
-            await update_meta_vaults_state([])
-        mocks['graph_get_vaults'].assert_not_awaited()
-
-    async def test_updates_meta_vault_tree(self) -> None:
-        with _mock_update_meta_vaults_state() as mocks:
-            await update_meta_vaults_state([META_VAULT])
-        mocks['tree_update'].assert_awaited_once()
-        assert mocks['tree_update'].await_args.kwargs['root_meta_vault'].address == META_VAULT
-
-    async def test_skips_meta_vault_missing_in_subgraph(self) -> None:
-        with _mock_update_meta_vaults_state(in_subgraph=False) as mocks:
-            await update_meta_vaults_state([META_VAULT])
-        mocks['tree_update'].assert_not_awaited()
-
-    async def test_skips_meta_vault_not_upgraded_to_v5(self) -> None:
-        with _mock_update_meta_vaults_state(upgraded=False) as mocks:
-            await update_meta_vaults_state([META_VAULT])
-        mocks['tree_update'].assert_not_awaited()
-
-    async def test_skips_meta_vault_without_sub_vaults(self) -> None:
-        with _mock_update_meta_vaults_state(sub_vaults=[]) as mocks:
-            await update_meta_vaults_state([META_VAULT])
-        mocks['tree_update'].assert_not_awaited()
-
-    async def test_failure_does_not_raise(self) -> None:
-        """A failed tree update leaves the meta vault stale and continues with the rest."""
-        with _mock_update_meta_vaults_state(tree_update_exception=RuntimeError('boom')) as mocks:
-            await update_meta_vaults_state([META_VAULT, META_VAULT])
-        assert mocks['tree_update'].await_count == 2
-
-
 class TestTxRedeemSubVaultsAssets:
     async def test_success_returns_receipt_block(self) -> None:
         with _mock_tx_redeem_sub_vaults_assets() as mocks:
@@ -287,28 +252,6 @@ class TestSimulateRedeemSubVaultsAssets:
 
 
 # --- Helpers ---
-
-
-@contextmanager
-def _mock_update_meta_vaults_state(
-    in_subgraph: bool = True,
-    upgraded: bool = True,
-    sub_vaults: list | None = None,
-    tree_update_exception: BaseException | None = None,
-) -> Iterator[dict[str, AsyncMock]]:
-    meta_vault = MagicMock()
-    meta_vault.address = META_VAULT
-    meta_vault.version = 6
-    meta_vault.sub_vaults = sub_vaults if sub_vaults is not None else [VAULT_1]
-    graph_get_vaults = AsyncMock(return_value={META_VAULT: meta_vault} if in_subgraph else {})
-    tree_update = AsyncMock(side_effect=tree_update_exception)
-
-    with (
-        patch(f'{MODULE}.graph_get_vaults', new=graph_get_vaults),
-        patch(f'{MODULE}.is_meta_vault_upgraded_to_release', return_value=upgraded),
-        patch(f'{MODULE}.meta_vault_tree_update_state', new=tree_update),
-    ):
-        yield {'graph_get_vaults': graph_get_vaults, 'tree_update': tree_update}
 
 
 @contextmanager
