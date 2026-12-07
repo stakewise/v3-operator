@@ -185,10 +185,12 @@ class TestProcessNetworkValidatorEvents:
         events = [validator_event, compounding_event, before_fork, after_fork, invalid]
 
         # Worker threads share the patched module, worker processes would not
-        with patch_deposit_signature(
-            is_valid=lambda public_key, *_: public_key != invalid['args']['pubkey']
-        ), patch_block_slot(lambda block: slot_by_block.get(block, 0)), mock.patch(
-            'src.validators.event_processors.Pool', ThreadPool
+        with (
+            patch_deposit_signature(
+                is_valid=lambda public_key, *_: public_key != invalid['args']['pubkey']
+            ),
+            patch_block_slot(lambda block: slot_by_block.get(block, 0)),
+            mock.patch('src.validators.event_processors.Pool', ThreadPool),
         ):
             validators, builder_deposits = await process_events(events)
 
@@ -297,9 +299,10 @@ class TestNetworkValidatorsProcessor:
             create_deposit_event(withdrawal_credentials_prefix=b'\xb0'),
         ]
 
-        with mock.patch.object(
-            CheckpointCrud, 'update_checkpoint', side_effect=RuntimeError
-        ), pytest.raises(RuntimeError):
+        with (
+            mock.patch.object(CheckpointCrud, 'update_checkpoint', side_effect=RuntimeError),
+            pytest.raises(RuntimeError),
+        ):
             await _process_events(events, BlockNumber(100_000))
 
         assert NetworkValidatorCrud().get_last_network_validator() is None
@@ -316,9 +319,11 @@ class TestGetLatestDeposits:
             public_key=registered, withdrawal_credentials_prefix=b'\xb0'
         )
 
-        with patch_deposit_signature(), patch_block_slot(
-            lambda _: FORK_SLOT - 1
-        ), patch_tail_events([validator_event, builder_event, top_up_event]) as events_mock:
+        with (
+            patch_deposit_signature(),
+            patch_block_slot(lambda _: FORK_SLOT - 1),
+            patch_tail_events([validator_event, builder_event, top_up_event]) as events_mock,
+        ):
             public_keys, builder_deposits = await get_latest_deposits()
 
         events_mock.assert_awaited_once_with(from_block=BlockNumber(901))

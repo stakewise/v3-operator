@@ -57,22 +57,30 @@ class TestGetValidatorsStartIndex:
         save_network_validator(BlockNumber(5))
         event = create_deposit_event(withdrawal_credentials_prefix=b'\x01')
 
-        with _patch_current_slot(FORK_SLOT - 1), patch_deposit_signature(), patch_tail_events(
-            [event]
+        with (
+            _patch_current_slot(FORK_SLOT - 1),
+            patch_deposit_signature(),
+            patch_tail_events([event]),
         ):
             assert await get_validators_start_index() == 2
 
     async def test_raises_for_unsaved_builder_deposit(self):
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
-        with _patch_current_slot(FORK_SLOT - 1), patch_deposit_signature(), patch_block_slot(
-            lambda _: FORK_SLOT - 1
-        ), patch_tail_events([event]), pytest.raises(ValidatorIndexUnknownError):
+        with (
+            _patch_current_slot(FORK_SLOT - 1),
+            patch_deposit_signature(),
+            patch_block_slot(lambda _: FORK_SLOT - 1),
+            patch_tail_events([event]),
+            pytest.raises(ValidatorIndexUnknownError),
+        ):
             await get_validators_start_index()
 
     async def test_raises_while_blocked(self):
-        with _patch_current_slot(FORK_SLOT), patch_tail_events([]) as events_mock, pytest.raises(
-            ValidatorIndexUnknownError
+        with (
+            _patch_current_slot(FORK_SLOT),
+            patch_tail_events([]) as events_mock,
+            pytest.raises(ValidatorIndexUnknownError),
         ):
             await get_validators_start_index()
 
@@ -81,8 +89,10 @@ class TestGetValidatorsStartIndex:
     async def test_raises_for_saved_builder_deposit_with_empty_tail(self):
         save_builder_deposit(BlockNumber(10))
 
-        with _patch_current_slot(FORK_SLOT - 1), patch_tail_events([]), pytest.raises(
-            ValidatorIndexUnknownError
+        with (
+            _patch_current_slot(FORK_SLOT - 1),
+            patch_tail_events([]),
+            pytest.raises(ValidatorIndexUnknownError),
         ):
             await get_validators_start_index()
 
@@ -92,9 +102,12 @@ class TestGetValidatorsStartIndex:
         )
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
-        with _patch_current_slot(FORK_SLOT + 10), patch_deposit_signature(), patch_block_slot(
-            lambda _: FORK_SLOT + 1
-        ), patch_tail_events([event]):
+        with (
+            _patch_current_slot(FORK_SLOT + 10),
+            patch_deposit_signature(),
+            patch_block_slot(lambda _: FORK_SLOT + 1),
+            patch_tail_events([event]),
+        ):
             assert await get_validators_start_index() == 1
 
 
@@ -113,12 +126,10 @@ class TestGlamsterdamNotScheduled:
 @pytest.mark.usefixtures('fork_epoch')
 class TestRegistrationGuard:
     async def test_register_new_validators_skipped_while_blocked(self, caplog):
-        with mock.patch(
-            'src.validators.tasks.is_validator_approvals_blocked', return_value=True
-        ), mock.patch(
-            'src.validators.tasks.get_protocol_config'
-        ) as protocol_config_mock, caplog.at_level(
-            logging.WARNING
+        with (
+            mock.patch('src.validators.tasks.is_validator_approvals_blocked', return_value=True),
+            mock.patch('src.validators.tasks.get_protocol_config') as protocol_config_mock,
+            caplog.at_level(logging.WARNING),
         ):
             result = await register_new_validators(
                 vault_assets=Gwei(100 * 10**9), harvest_params=None, keystore=None, relayer=None
@@ -129,9 +140,10 @@ class TestRegistrationGuard:
         assert len(caplog.records) == 1
 
     async def test_blocked_operator_without_balance_logs_nothing(self, caplog):
-        with mock.patch(
-            'src.validators.tasks.is_validator_approvals_blocked', return_value=True
-        ), caplog.at_level(logging.WARNING):
+        with (
+            mock.patch('src.validators.tasks.is_validator_approvals_blocked', return_value=True),
+            caplog.at_level(logging.WARNING),
+        ):
             result = await register_new_validators(
                 vault_assets=Gwei(0), harvest_params=None, keystore=None, relayer=None
             )
@@ -140,9 +152,13 @@ class TestRegistrationGuard:
         assert not caplog.records
 
     async def test_unknown_index_skips_the_cycle(self, caplog):
-        with mock.patch(
-            'src.validators.tasks._register_new_validators', side_effect=ValidatorIndexUnknownError
-        ), caplog.at_level(logging.WARNING):
+        with (
+            mock.patch(
+                'src.validators.tasks._register_new_validators',
+                side_effect=ValidatorIndexUnknownError,
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
             result = await register_new_validators(
                 vault_assets=Gwei(100 * 10**9), harvest_params=None, keystore=None, relayer=None
             )
@@ -151,27 +167,30 @@ class TestRegistrationGuard:
         assert len(caplog.records) == 1
 
     async def test_unknown_index_in_approval_polling_sends_no_transaction(self, caplog):
-        with _patch_current_slot(FORK_SLOT - 1), mock.patch(
-            'src.validators.tasks.get_protocol_config'
-        ) as tasks_protocol_config_mock, mock.patch(
-            'src.validators.oracles.get_protocol_config'
-        ) as oracles_protocol_config_mock, mock.patch(
-            'src.validators.tasks.validators_registry_contract.get_registry_root',
-            return_value='0x01',
-        ), mock.patch(
-            'src.validators.tasks.get_validators_for_registration',
-            return_value=[MagicMock()],
-        ), mock.patch(
-            'src.validators.tasks.get_validators_manager_signature', return_value='0x'
-        ), mock.patch(
-            'src.validators.tasks.check_gas_price', return_value=True
-        ), mock.patch(
-            'src.validators.oracles.create_approval_request',
-            side_effect=ValidatorIndexUnknownError,
-        ), mock.patch(
-            'src.validators.tasks.tx_register_validators', new_callable=AsyncMock
-        ) as register_mock, caplog.at_level(
-            logging.WARNING
+        with (
+            _patch_current_slot(FORK_SLOT - 1),
+            mock.patch('src.validators.tasks.get_protocol_config') as tasks_protocol_config_mock,
+            mock.patch(
+                'src.validators.oracles.get_protocol_config'
+            ) as oracles_protocol_config_mock,
+            mock.patch(
+                'src.validators.tasks.validators_registry_contract.get_registry_root',
+                return_value='0x01',
+            ),
+            mock.patch(
+                'src.validators.tasks.get_validators_for_registration',
+                return_value=[MagicMock()],
+            ),
+            mock.patch('src.validators.tasks.get_validators_manager_signature', return_value='0x'),
+            mock.patch('src.validators.tasks.check_gas_price', return_value=True),
+            mock.patch(
+                'src.validators.oracles.create_approval_request',
+                side_effect=ValidatorIndexUnknownError,
+            ),
+            mock.patch(
+                'src.validators.tasks.tx_register_validators', new_callable=AsyncMock
+            ) as register_mock,
+            caplog.at_level(logging.WARNING),
         ):
             tasks_protocol_config_mock.return_value.validators_approval_batch_limit = 10
             oracles_protocol_config_mock.return_value.signature_validity_period = 60
