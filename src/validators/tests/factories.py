@@ -1,7 +1,7 @@
 import struct
 from contextlib import contextmanager
 from random import randbytes
-from typing import Any, Callable, Iterator, cast
+from typing import Callable, Iterator, cast
 from unittest import mock
 
 from eth_typing import BlockNumber, ChecksumAddress, HexStr
@@ -13,8 +13,9 @@ from web3.types import EventData, Gwei
 
 from src.config.networks import HOODI, NETWORKS
 from src.config.settings import MIN_ACTIVATION_BALANCE_GWEI, settings
-from src.validators.database import CheckpointCrud, NetworkValidatorCrud
+from src.validators.database import BuilderDepositCrud, NetworkValidatorCrud
 from src.validators.typings import (
+    BuilderDeposit,
     ConsensusValidator,
     NetworkValidator,
     ValidatorConsolidationData,
@@ -101,16 +102,20 @@ def save_network_validator(block_number: BlockNumber, public_key: HexStr | None 
     return public_key
 
 
-def set_network_validators_checkpoint(block_number: BlockNumber) -> None:
-    CheckpointCrud().update_network_validators_checkpoint(block_number)
+def save_builder_deposit(block_number: BlockNumber, public_key: HexStr | None = None) -> HexStr:
+    public_key = public_key or faker.validator_public_key()
+    BuilderDepositCrud().save_builder_deposits(
+        [BuilderDeposit(public_key=public_key, block_number=block_number)]
+    )
+    return public_key
 
 
 @contextmanager
 def patch_deposit_signature(is_valid: bool | Callable[..., bool] = True) -> Iterator[None]:
-    options: dict[str, Any] = (
-        {'side_effect': is_valid} if callable(is_valid) else {'return_value': is_valid}
-    )
-    with mock.patch('src.validators.event_processors.is_valid_deposit_data_signature', **options):
+    with mock.patch(
+        'src.validators.event_processors.is_valid_deposit_data_signature',
+        side_effect=is_valid if callable(is_valid) else lambda *_: is_valid,
+    ):
         yield
 
 

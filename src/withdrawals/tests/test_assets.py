@@ -167,9 +167,10 @@ class TestGetQueuedAssets:
         payload_expected_withdrawals = [create_withdrawal(validator_index=1, amount=64)]
         expected_withdrawing_assets = convert_to_gno(Web3.to_wei(32 + 64, 'gwei'))
 
-        with mock.patch.object(settings, 'network', GNOSIS), _patch(
-            cumulative_tickets=0, missing_assets=Wei(0)
-        ) as mocks:
+        with (
+            mock.patch.object(settings, 'network', GNOSIS),
+            _patch(cumulative_tickets=0, missing_assets=Wei(0)) as mocks,
+        ):
             await get_queued_assets(
                 consensus_validators=consensus_validators,
                 oracle_exiting_validators=[],
@@ -250,14 +251,14 @@ def _patch(
     vault_contract_mock = mock.MagicMock()
     vault_contract_mock.return_value.get_queued_exit_assets = queued_exit_assets_mock
 
-    with mock.patch(
-        'src.withdrawals.assets.get_harvest_params', get_harvest_params_mock
-    ), mock.patch.multiple(
-        'src.withdrawals.assets.validators_checker_contract',
-        get_exit_queue_cumulative_tickets=cumulative_tickets_mock,
-        get_exit_queue_missing_assets=missing_assets_mock,
-    ), mock.patch(
-        'src.withdrawals.assets.VaultContract', vault_contract_mock
+    with (
+        mock.patch('src.withdrawals.assets.get_harvest_params', get_harvest_params_mock),
+        mock.patch.multiple(
+            'src.withdrawals.assets.validators_checker_contract',
+            get_exit_queue_cumulative_tickets=cumulative_tickets_mock,
+            get_exit_queue_missing_assets=missing_assets_mock,
+        ),
+        mock.patch('src.withdrawals.assets.VaultContract', vault_contract_mock),
     ):
         yield {
             'harvest_params': get_harvest_params_mock,

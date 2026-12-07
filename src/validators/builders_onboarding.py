@@ -9,14 +9,15 @@ so until the fork the next validator index is unknown.
 - At the fork: builder deposits that became validators are added to network validators,
   builders saved as validators by older operator versions are removed, approvals are enabled.
 
-Removal needs the fork slot state. If it is unavailable, a database scanned with the filter
-from the start (see `mark_fresh_network_validators`) has nothing to remove,
-an older one is rescanned from genesis.
+Removal needs the fork slot state. If it is unavailable, network validators loaded
+with the builder deposits filter from an empty table have nothing to remove,
+others are rescanned from genesis.
 """
 
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from aiohttp import ClientResponseError
 from eth_typing import BlockNumber, BLSPubkey, BLSSignature, HexStr
@@ -43,34 +44,34 @@ from src.validators.event_processors import (
     process_network_validator_event,
     scan_validators_events,
 )
+from src.validators.exceptions import ValidatorIndexUnknownError
 from src.validators.ipfs import load_genesis_validators
 from src.validators.typings import NetworkValidator
 
-BUILDER_DEPOSITS_FILTER_APPLIED = 1
-
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _ProcessState:
+    # Network validators in the database were loaded by this process
+    # with the builder deposits filter, from an empty table.
+    network_validators_filtered: bool = False
+
+
+_state = _ProcessState()
 
 
 class _ForkStateUnavailableError(Exception):
     """The consensus node has no beacon state of the Glamsterdam fork slot."""
 
 
-def mark_fresh_network_validators() -> None:
+def mark_network_validators_filtered_if_empty() -> None:
     """
-    Sets the builder deposits filter marker if the network validators table is empty.
-    Call it before the network validators are loaded or scanned.
+    Call it at startup before the network validators are loaded or scanned.
+    The flag lives in memory only: after a restart the database is no longer known to be filtered.
     """
-    checkpoint_crud = CheckpointCrud()
-    if (
-        checkpoint_crud.get_checkpoint(checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER)
-        is not None
-    ):
-        return
-    if NetworkValidatorCrud().get_last_network_validator() is not None:
-        return
-    checkpoint_crud.update_checkpoint(
-        checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER, BUILDER_DEPOSITS_FILTER_APPLIED
-    )
+    if NetworkValidatorCrud().get_last_network_validator() is None:
+        _state.network_validators_filtered = True
 
 
 async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
@@ -98,10 +99,7 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
             chain_head=chain_head, to_block=network_validators_block
         )
     except _ForkStateUnavailableError as e:
-        filter_marker = checkpoint_crud.get_checkpoint(
-            checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER
-        )
-        if filter_marker is not None:
+        if _state.network_validators_filtered:
             logger.warning(
                 'Skipping removal of the builders onboarded at the Glamsterdam fork: %s. '
                 'Network validators were scanned with the builder deposits filter.',
@@ -138,18 +136,17 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
     )
 
 
-async def get_validators_start_index() -> int | None:
+async def get_validators_start_index() -> int:
     """
-    The index for the next validator, `None` while the index is unknown:
+    Raises `ValidatorIndexUnknownError` while the index is unknown:
     approvals are blocked, or there are builder deposits not yet saved by the scanner.
     """
+    if is_validator_approvals_blocked():
+        raise ValidatorIndexUnknownError()
+
     latest_public_keys, latest_builder_deposits = await get_latest_deposits()
-    if latest_builder_deposits or is_validator_approvals_blocked():
-        logger.warning(
-            'The next validator index is unknown '
-            'until the builders onboarding at the Glamsterdam fork is resolved.'
-        )
-        return None
+    if latest_builder_deposits:
+        raise ValidatorIndexUnknownError()
     return NetworkValidatorCrud().get_next_validator_index(list(latest_public_keys))
 
 
@@ -262,10 +259,9 @@ async def _rescan_network_validators(chain_head: ChainHead) -> None:
         BuilderDepositCrud(connection).delete_all_builder_deposits()
         checkpoint_crud = CheckpointCrud(connection)
         checkpoint_crud.delete_checkpoint(checkpoint_crud.CHECKPOINT_NETWORK_VALIDATORS)
-        checkpoint_crud.update_checkpoint(
-            checkpoint_crud.CHECKPOINT_BUILDER_DEPOSITS_FILTER, BUILDER_DEPOSITS_FILTER_APPLIED
-        )
 
+    # Everything loaded from now on is filtered, even if the rescan below is interrupted
+    _state.network_validators_filtered = True
     await load_genesis_validators()
     await scan_validators_events(chain_head.block_number, is_startup=True)
 

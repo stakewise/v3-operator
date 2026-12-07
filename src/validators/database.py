@@ -1,9 +1,8 @@
 import dataclasses
-import json
 import logging
 from contextlib import contextmanager
 from sqlite3 import Connection
-from typing import Iterator
+from typing import Iterator, Sequence
 
 from eth_typing import BlockNumber, HexStr
 
@@ -47,14 +46,13 @@ class NetworkValidatorCrud(_ConnectionCrud):
             )
 
     def delete_network_validators(self, public_keys: list[HexStr]) -> None:
-        """Deletes network validators by public keys."""
         if not public_keys:
             return
         with self._connect() as conn:
             conn.execute(
                 f'''DELETE FROM {self.NETWORK_VALIDATORS_TABLE}
-                    WHERE public_key IN (SELECT value FROM json_each(?))''',
-                (json.dumps(public_keys),),
+                    WHERE public_key IN ({','.join(['?'] * len(public_keys))})''',
+                public_keys,
             )
 
     def delete_all_network_validators(self) -> None:
@@ -68,8 +66,8 @@ class NetworkValidatorCrud(_ConnectionCrud):
         with self._connect() as conn:
             rows = conn.execute(
                 f'''SELECT public_key FROM {self.NETWORK_VALIDATORS_TABLE}
-                    WHERE public_key IN (SELECT value FROM json_each(?))''',
-                (json.dumps(public_keys),),
+                    WHERE public_key IN ({','.join(['?'] * len(public_keys))})''',
+                public_keys,
             ).fetchall()
         return {row[0] for row in rows}
 
@@ -142,7 +140,7 @@ class BuilderDepositCrud(_ConnectionCrud):
             row = conn.execute(f'SELECT 1 FROM {self.BUILDER_DEPOSITS_TABLE} LIMIT 1').fetchone()
         return row is not None
 
-    def save_builder_deposits(self, deposits: list[BuilderDeposit]) -> None:
+    def save_builder_deposits(self, deposits: Sequence[BuilderDeposit]) -> None:
         """Saves builder deposits, keeps the first deposit block of each public key."""
         with self._connect() as conn:
             conn.executemany(
@@ -176,9 +174,6 @@ class CheckpointCrud(_ConnectionCrud):
 
     # Glamsterdam epoch at which the builders onboarded at the fork were resolved.
     CHECKPOINT_BUILDERS_ONBOARDING = 'checkpoint_builders_onboarding'
-
-    # Set when network validators were scanned with the builder deposits filter from the start.
-    CHECKPOINT_BUILDER_DEPOSITS_FILTER = 'checkpoint_builder_deposits_filter'
 
     @property
     def CHECKPOINTS_TABLE(self) -> str:
@@ -298,13 +293,12 @@ class VaultValidatorCrud:
 def save_network_validators_with_checkpoint(
     validators: list[NetworkValidator],
     block_number: BlockNumber,
-    builder_deposits: list[BuilderDeposit] | None = None,
+    builder_deposits: Sequence[BuilderDeposit] = (),
 ) -> None:
     """Saves network validators, builder deposits and advances the checkpoint in one transaction."""
     with transaction() as connection:
         NetworkValidatorCrud(connection).save_network_validators(validators)
-        if builder_deposits:
-            BuilderDepositCrud(connection).save_builder_deposits(builder_deposits)
+        BuilderDepositCrud(connection).save_builder_deposits(builder_deposits)
         CheckpointCrud(connection).update_network_validators_checkpoint(block_number)
 
 

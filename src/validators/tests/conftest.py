@@ -42,13 +42,8 @@ def builder_deposit_crud(fake_settings):
 
 
 @pytest.fixture
-def validators_db(fake_settings):
+def validators_db(network_validator_crud, checkpoint_crud, builder_deposit_crud) -> None:
     """Network validators, builder deposits and checkpoints tables."""
-    NetworkValidatorCrud().setup()
-    BuilderDepositCrud().setup()
-    CheckpointCrud().setup()
-    yield
-    settings.database.unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -65,7 +60,7 @@ def compounding_creds(fake_settings) -> str:
 
 
 @pytest.fixture
-def fork_epoch(monkeypatch) -> int:
+def fork_epoch(monkeypatch, fake_settings) -> int:
     """Schedules Glamsterdam at `FORK_EPOCH`."""
     monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
     return FORK_EPOCH

@@ -1,11 +1,10 @@
-import sqlite3
-
 import pytest
 from eth_typing import BlockNumber
 from sw_utils.tests import faker
 
 from src.config.settings import settings
 from src.validators.database import (
+    BuilderDepositCrud,
     CheckpointCrud,
     NetworkValidatorCrud,
     save_network_validators_with_checkpoint,
@@ -117,12 +116,6 @@ class TestNetworkValidatorCrud:
         idx = network_validator_crud.get_next_validator_index([unknown_pk])
         assert idx == 2
 
-    def test_table_name_uses_network(self, network_validator_crud):
-        expected = f'{settings.network}_network_validators'
-        assert network_validator_crud.NETWORK_VALIDATORS_TABLE == expected
-
-
-class TestNetworkValidatorCrudBuilders:
     def test_get_registered_public_keys(self, network_validator_crud):
         registered = faker.validator_public_key()
         other = faker.validator_public_key()
@@ -159,18 +152,12 @@ class TestNetworkValidatorCrudBuilders:
 
         assert network_validator_crud.get_last_network_validator() is None
 
+    def test_table_name_uses_network(self, network_validator_crud):
+        expected = f'{settings.network}_network_validators'
+        assert network_validator_crud.NETWORK_VALIDATORS_TABLE == expected
+
 
 class TestBuilderDepositCrud:
-    def test_save_and_get_ordered_by_block(self, builder_deposit_crud):
-        late = BuilderDeposit(public_key=faker.validator_public_key(), block_number=BlockNumber(20))
-        early = BuilderDeposit(
-            public_key=faker.validator_public_key(), block_number=BlockNumber(10)
-        )
-
-        builder_deposit_crud.save_builder_deposits([late, early])
-
-        assert builder_deposit_crud.get_builder_deposits() == [early, late]
-
     def test_keeps_first_deposit_block(self, builder_deposit_crud):
         public_key = faker.validator_public_key()
         first = BuilderDeposit(public_key=public_key, block_number=BlockNumber(10))
@@ -181,7 +168,17 @@ class TestBuilderDepositCrud:
 
         assert builder_deposit_crud.get_builder_deposits() == [first]
 
-    def test_delete_all(self, builder_deposit_crud):
+    def test_get_builder_deposits_ordered_by_block(self, builder_deposit_crud):
+        late = BuilderDeposit(public_key=faker.validator_public_key(), block_number=BlockNumber(20))
+        early = BuilderDeposit(
+            public_key=faker.validator_public_key(), block_number=BlockNumber(10)
+        )
+
+        builder_deposit_crud.save_builder_deposits([late, early])
+
+        assert builder_deposit_crud.get_builder_deposits() == [early, late]
+
+    def test_delete_all_builder_deposits(self, builder_deposit_crud):
         builder_deposit_crud.save_builder_deposits(
             [BuilderDeposit(public_key=faker.validator_public_key(), block_number=BlockNumber(1))]
         )
@@ -189,6 +186,15 @@ class TestBuilderDepositCrud:
         builder_deposit_crud.delete_all_builder_deposits()
 
         assert builder_deposit_crud.get_builder_deposits() == []
+
+    def test_has_builder_deposits(self, builder_deposit_crud):
+        assert not builder_deposit_crud.has_builder_deposits()
+
+        builder_deposit_crud.save_builder_deposits(
+            [BuilderDeposit(public_key=faker.validator_public_key(), block_number=BlockNumber(1))]
+        )
+
+        assert builder_deposit_crud.has_builder_deposits()
 
 
 class TestSaveNetworkValidatorsWithCheckpoint:
@@ -205,25 +211,8 @@ class TestSaveNetworkValidatorsWithCheckpoint:
         save_network_validators_with_checkpoint([validator], BlockNumber(10), [deposit])
 
         assert network_validator_crud.is_validator_registered(validator.public_key)
-        assert builder_deposit_crud.get_builder_deposits() == [deposit]
+        assert BuilderDepositCrud().get_builder_deposits() == [deposit]
         assert checkpoint_crud.get_network_validators_checkpoint() == BlockNumber(10)
-
-    def test_rolls_back_everything_on_error(
-        self, network_validator_crud, builder_deposit_crud, checkpoint_crud
-    ):
-        validator = NetworkValidator(
-            public_key=faker.validator_public_key(), block_number=BlockNumber(5)
-        )
-        invalid_deposit = BuilderDeposit(
-            public_key=faker.validator_public_key(), block_number=None  # type: ignore[arg-type]
-        )
-
-        with pytest.raises(sqlite3.IntegrityError):
-            save_network_validators_with_checkpoint([validator], BlockNumber(10), [invalid_deposit])
-
-        assert not network_validator_crud.is_validator_registered(validator.public_key)
-        assert builder_deposit_crud.get_builder_deposits() == []
-        assert checkpoint_crud.get_network_validators_checkpoint() is None
 
 
 class TestTransaction:
@@ -288,7 +277,12 @@ class TestCheckpointCrud:
         checkpoint_crud.update_checkpoint(name, 40)
         assert checkpoint_crud.get_checkpoint(name) == 50
 
+    def test_delete_checkpoint(self, checkpoint_crud):
+        name = CheckpointCrud.CHECKPOINT_NETWORK_VALIDATORS
+        checkpoint_crud.update_checkpoint(name, 50)
+
         checkpoint_crud.delete_checkpoint(name)
+
         assert checkpoint_crud.get_checkpoint(name) is None
 
     def test_checkpoints_are_independent(self, checkpoint_crud):

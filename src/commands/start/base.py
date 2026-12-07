@@ -21,7 +21,7 @@ from src.nodewise.commands.node_start import main as run_nodes
 from src.reward_splitter.tasks import SplitRewardTask
 from src.telemetry.tasks import TelemetryTask
 from src.validators.builders_onboarding import (
-    mark_fresh_network_validators,
+    mark_network_validators_filtered_if_empty,
     resolve_builders_onboarding,
 )
 from src.validators.database import (
@@ -77,7 +77,7 @@ async def process() -> None:
     BuilderDepositCrud().setup()
     VaultValidatorCrud().setup()
     CheckpointCrud().setup()
-    mark_fresh_network_validators()
+    mark_network_validators_filtered_if_empty()
 
     # load network validators from ipfs dump
     await load_genesis_validators()
@@ -147,6 +147,8 @@ class ValidatorTask(BaseTask):
 
     async def process_block(self, interrupt_handler: InterruptHandler) -> None:
         chain_head = await get_chain_finalized_head()
+        # Loads the dump when a builders onboarding rescan was interrupted before it
+        await load_genesis_validators()
         await scan_validators_events(block_number=chain_head.block_number, is_startup=False)
         try:
             await resolve_builders_onboarding(chain_head)

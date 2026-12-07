@@ -214,6 +214,10 @@ async def register_new_validators(
         return await _register_new_validators(vault_assets, harvest_params, keystore, relayer)
     except ValidatorIndexUnknownError:
         # The next validator index is unknown, wait for the next cycle
+        logger.warning(
+            'Skipping validators registration: the next validator index is unknown '
+            'until builder deposits are onboarded at the Glamsterdam fork.'
+        )
         return None
 
 
@@ -232,11 +236,7 @@ async def _register_new_validators(
 
     # Cheap check, avoids the keystore and relayer work while the database already says blocked
     if is_validator_approvals_blocked():
-        logger.warning(
-            'Skipping validators registration until the builders onboarding '
-            'at the Glamsterdam fork is resolved.'
-        )
-        return None
+        raise ValidatorIndexUnknownError()
 
     # get latest config
     protocol_config = await get_protocol_config()
@@ -347,8 +347,6 @@ async def validate_index_and_register_validators(
 
     # Check that validator index has not changed
     current_validator_index = await get_validators_start_index()
-    if current_validator_index is None:
-        return None
 
     if current_validator_index != validator_index:
         logger.info('Validator index has changed. Retrying...')
