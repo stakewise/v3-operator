@@ -5,13 +5,8 @@ from sqlite3 import Connection
 from typing import cast
 
 from sw_utils import (
-    BaseUploadClient,
     ExtendedAsyncBeacon,
-    FilebaseUploadClient,
     IpfsFetchClient,
-    IpfsMultiUploadClient,
-    IpfsUploadClient,
-    PinataUploadClient,
     get_consensus_client,
     get_execution_client,
 )
@@ -125,45 +120,6 @@ class IpfsLazyFetchClient:
 
     async def fetch_json(self, ipfs_hash: str) -> dict | list:
         return await self.client.fetch_json(ipfs_hash)
-
-
-def build_ipfs_upload_clients() -> IpfsMultiUploadClient:
-    clients: list[BaseUploadClient] = []
-
-    if settings.ipfs_local_client_endpoint:
-        clients.append(
-            IpfsUploadClient(
-                settings.ipfs_local_client_endpoint,
-                username=settings.ipfs_local_username,
-                password=settings.ipfs_local_password,
-                timeout=settings.ipfs_upload_client_timeout,
-            )
-        )
-
-    if settings.ipfs_pinata_api_key and settings.ipfs_pinata_secret_key:
-        pinata_client = PinataUploadClient(
-            settings.ipfs_pinata_api_key,
-            settings.ipfs_pinata_secret_key,
-            timeout=settings.ipfs_upload_client_timeout,
-        )
-        clients.append(pinata_client)
-
-    if settings.ipfs_filebase_api_token:
-        clients.append(
-            FilebaseUploadClient(
-                settings.ipfs_filebase_api_token,
-                timeout=settings.ipfs_upload_client_timeout,
-            )
-        )
-
-    if not clients:
-        raise ValueError(
-            'IPFS upload client is not configured. '
-            'Set IPFS_LOCAL_CLIENT_ENDPOINT to upload via a local IPFS node, '
-            'set both IPFS_PINATA_API_KEY and IPFS_PINATA_SECRET_KEY to upload via Pinata, '
-            'or set IPFS_FILEBASE_API_TOKEN to upload via Filebase.'
-        )
-    return IpfsMultiUploadClient(clients)
 
 
 db_client = Database()
