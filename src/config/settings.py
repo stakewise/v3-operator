@@ -91,14 +91,6 @@ class Settings(metaclass=Singleton):
     ipfs_timeout: int
     ipfs_retry_timeout: int
 
-    ipfs_upload_client_timeout: int
-    ipfs_local_client_endpoint: str
-    ipfs_local_username: str | None
-    ipfs_local_password: str | None
-    ipfs_pinata_api_key: str | None
-    ipfs_pinata_secret_key: str | None
-    ipfs_filebase_api_token: str | None
-
     genesis_validators_ipfs_timeout: int
     genesis_validators_ipfs_retry_timeout: int
     validators_fetch_chunk_size: int
@@ -362,63 +354,6 @@ class Settings(metaclass=Singleton):
             cast=int,
             group='IPFS',
             description='Total time spent retrying a failed IPFS request, in seconds.',
-        )
-
-        self.ipfs_upload_client_timeout = decouple_config(
-            'IPFS_UPLOAD_CLIENT_TIMEOUT',
-            default=30,
-            cast=int,
-            group='IPFS',
-            description='Timeout of a single IPFS upload request, in seconds.',
-        )
-
-        # local IPFS
-        self.ipfs_local_client_endpoint: str = decouple_config(
-            'IPFS_LOCAL_CLIENT_ENDPOINT',
-            default='',
-            group='IPFS',
-            description='Endpoint of a local/self-hosted IPFS node used to upload oracle data.',
-        )
-        self.ipfs_local_username: str | None = decouple_config(
-            'IPFS_LOCAL_USERNAME',
-            default=None,
-            group='IPFS',
-            description='Username for basic auth against the local IPFS node.',
-        )
-        self.ipfs_local_password: str | None = decouple_config(
-            'IPFS_LOCAL_PASSWORD',
-            default=None,
-            group='IPFS',
-            description='Password for basic auth against the local IPFS node.',
-        )
-
-        # pinata
-        self.ipfs_pinata_api_key: str = decouple_config(
-            'IPFS_PINATA_API_KEY',
-            default='',
-            group='IPFS',
-            description=(
-                'Pinata API key used to upload oracle data to the Pinata IPFS pinning service.'
-            ),
-        )
-        self.ipfs_pinata_secret_key: str = decouple_config(
-            'IPFS_PINATA_SECRET_KEY',
-            default='',
-            group='IPFS',
-            description=(
-                'Pinata secret key used to upload oracle data to the Pinata IPFS pinning service.'
-            ),
-        )
-
-        # filebase
-        self.ipfs_filebase_api_token: str = decouple_config(
-            'IPFS_FILEBASE_API_TOKEN',
-            default='',
-            group='IPFS',
-            description=(
-                'Filebase API token used to upload oracle data to the '
-                'Filebase IPFS pinning service.'
-            ),
         )
 
         # Genesis validators ipfs fetch may have larger timeouts
