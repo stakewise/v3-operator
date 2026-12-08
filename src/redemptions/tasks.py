@@ -111,8 +111,8 @@ async def assign_shares_to_redeem_at_block(
     block_number: BlockNumber,
 ) -> list[OsTokenPosition]:
     """Assign shares to redeem, capping each position by the owner's live osToken
-    position at ``block_number``. Shared by the operator and the redeemer bot so both
-    distribute the redemption budget identically."""
+    position at ``block_number``. Used by both the operator and the redeemer bot;
+    the callers pass different budgets."""
     if total_redemption_shares <= 0:
         return []
 
