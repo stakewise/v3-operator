@@ -1,17 +1,19 @@
 import asyncio
 from contextlib import contextmanager
-from typing import Generator
+from typing import Callable, Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from eth_typing import BlockNumber
+from eth_typing import BlockNumber, ChecksumAddress
 from sw_utils.tests import faker
 from web3 import Web3
 from web3.types import Gwei, Wei
 
+from src.meta_vault.typings import SubVaultRedemption
 from src.redemptions.commands.process_redeemer import (
     MIN_CAPPED_REDEEM_ASSETS,
     WITHDRAWABLE_ASSETS_HAIRCUT_BPS,
+    _build_meta_vault_redeem_order,
     _startup_check,
     process,
     redeem_positions,
@@ -24,6 +26,8 @@ MODULE = 'src.redemptions.commands.process_redeemer'
 
 VAULT_1 = Web3.to_checksum_address('0x' + '11' * 20)
 VAULT_2 = Web3.to_checksum_address('0x' + '22' * 20)
+META_VAULT_1 = Web3.to_checksum_address('0x' + '55' * 20)
+META_VAULT_2 = Web3.to_checksum_address('0x' + '66' * 20)
 OWNER_1 = Web3.to_checksum_address('0x' + '33' * 20)
 OWNER_2 = Web3.to_checksum_address('0x' + '44' * 20)
 
@@ -93,6 +97,51 @@ class TestRedeemPositions:
         assert grown_converter.to_assets(shares) <= withdrawable
         assert grown_converter.to_assets(converter.to_shares(withdrawable)) > withdrawable
 
+    @pytest.mark.parametrize(
+        'assets_to_redeem',
+        [
+            pytest.param(10**18, id='equal-to-withdrawable'),
+            pytest.param(10**18 - 1, id='just-below-withdrawable'),
+            pytest.param(10**18 - 10**14 + 1, id='just-above-haircut'),
+        ],
+    )
+    async def test_position_within_haircut_of_withdrawable_capped(
+        self, assets_to_redeem: int
+    ) -> None:
+        """A position worth less than the withdrawable assets, but more than withdrawable
+        minus the haircut, is capped: redeemed in full it would leave no room for rate growth."""
+        position = make_position(
+            leaf_shares=assets_to_redeem, processed_shares=0, shares_to_redeem=assets_to_redeem
+        )
+        withdrawable = Wei(10**18)
+
+        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        haircut_assets = withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000
+        assert _submitted_position(mocks).shares_to_redeem == Wei(haircut_assets)
+
+    async def test_position_within_haircut_redeemed_in_full(self) -> None:
+        """A position worth at most withdrawable minus the haircut is not capped."""
+        withdrawable = Wei(10**18)
+        shares = withdrawable * (10_000 - WITHDRAWABLE_ASSETS_HAIRCUT_BPS) // 10_000
+        position = make_position(leaf_shares=shares, processed_shares=0, shares_to_redeem=shares)
+
+        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+            await redeem_positions(
+                tree=make_tree([position]),
+                os_token_positions=[position],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert _submitted_position(mocks).shares_to_redeem == Wei(shares)
+
     async def test_capped_position_below_min_assets_skipped(self) -> None:
         """A capped redemption below MIN_CAPPED_REDEEM_ASSETS is dust left by the haircut."""
         position = make_position(leaf_shares=10**21, processed_shares=0, shares_to_redeem=10**21)
@@ -160,12 +209,14 @@ class TestRedeemPositions:
 
         mocks['submit_mock'].assert_not_called()
 
-    async def test_multiple_positions_share_vault_cache(self) -> None:
-        """Withdrawable is fetched once per vault, decremented after each redemption."""
+    async def test_withdrawable_read_per_position(self) -> None:
+        """Withdrawable is re-read at the latest block for every position, so it reflects
+        the redemptions submitted for earlier positions."""
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, processed_shares=500)
         pos2 = make_position(vault=VAULT_1, owner=OWNER_2, processed_shares=0)
 
-        get_withdrawable = AsyncMock(return_value=Wei(700))
+        # 700 before pos1 is redeemed, 200 after
+        get_withdrawable = AsyncMock(side_effect=[Wei(700), Wei(200)])
         with _mock_redeem_positions(withdrawable=get_withdrawable) as mocks:
             await redeem_positions(
                 tree=make_tree([pos1, pos2]),
@@ -174,15 +225,15 @@ class TestRedeemPositions:
                 block_number=BlockNumber(100),
             )
 
-        # Two redemption transactions (one per position)
         assert mocks['submit_mock'].await_count == 2
-        # Single fetch — second position uses cached value
-        assert get_withdrawable.await_count == 1
+        assert get_withdrawable.await_count == 2
+        for call in get_withdrawable.await_args_list:
+            assert 'block_number' not in call.kwargs
 
         first_position = _submitted_position(mocks, 0)
         second_position = _submitted_position(mocks, 1)
         assert first_position.owner == OWNER_1 and first_position.shares_to_redeem == Wei(500)
-        # Remaining withdrawable after pos1 is 200, minus the haircut (floored)
+        # Withdrawable after pos1 is 200, minus the haircut (floored)
         assert second_position.owner == OWNER_2 and second_position.shares_to_redeem == Wei(199)
 
     async def test_pre_capped_shares_to_redeem_submitted_not_unprocessed(self) -> None:
@@ -217,12 +268,11 @@ class TestRedeemPositions:
         assert submitted.leaf_shares == Wei(1000)
         assert submitted.shares_to_redeem == Wei(500)
 
-    async def test_meta_vault_position_skipped(self) -> None:
-        """A meta-vault position is unexpected and must be skipped without redeeming."""
+    async def test_meta_vault_sufficient_withdrawable(self) -> None:
+        """A meta vault with enough withdrawable assets does not redeem from sub vaults."""
         pos = make_position(processed_shares=500)
-        get_withdrawable = AsyncMock(return_value=Wei(10000))
 
-        with _mock_redeem_positions(withdrawable=get_withdrawable, is_meta_vault=True) as mocks:
+        with _mock_redeem_positions(withdrawable=Wei(10000), is_meta_vault=True) as mocks:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
@@ -230,8 +280,150 @@ class TestRedeemPositions:
                 block_number=BlockNumber(100),
             )
 
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
+        assert mocks['submit_mock'].await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem == Wei(500)
+
+    async def test_meta_vault_redeems_sub_vaults_when_short(self) -> None:
+        """A meta vault short on withdrawable assets redeems from its sub vaults,
+        then the position is redeemed against the refreshed withdrawable assets."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(side_effect=[Wei(100), Wei(10000)])
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['redeem_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
+        mocks['wait_synced'].assert_awaited_once_with(BlockNumber(200))
+        assert get_withdrawable.await_count == 2
+        assert mocks['submit_mock'].await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem == Wei(500)
+
+    async def test_meta_vault_sub_vaults_redemption_failure_caps_position(self) -> None:
+        """A failed redeemSubVaultsAssets tx leaves the current withdrawable assets as the cap."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(return_value=Wei(100))
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+            redeem_sub_vaults_results=[None],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['redeem_sub_vaults_mock'].assert_awaited_once()
+        mocks['wait_synced'].assert_not_called()
+        assert get_withdrawable.await_count == 1
+        assert mocks['submit_mock'].await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem < Wei(100)
+
+    async def test_meta_vault_sub_vaults_nothing_to_redeem_skips_tx(self) -> None:
+        """redeemSubVaultsAssets does not revert when sub vaults are illiquid, it redeems 0.
+        The no-op tx is skipped and the position is capped by current withdrawable assets."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(return_value=Wei(100))
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+            simulate_sub_vaults_results=[Wei(0)],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['simulate_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
+        mocks['wait_synced'].assert_not_called()
+        assert get_withdrawable.await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem < Wei(100)
+
+    async def test_nested_meta_vault_nothing_to_redeem_parent_still_redeemed(self) -> None:
+        """A nested meta vault with nothing to redeem is skipped, its parent is still topped up."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+        get_withdrawable = AsyncMock(side_effect=[Wei(100), Wei(10000)])
+
+        with _mock_redeem_positions(
+            withdrawable=get_withdrawable,
+            is_meta_vault=lambda vault: vault in (META_VAULT_1, META_VAULT_2),
+            sub_vaults_redemptions={
+                META_VAULT_1: [SubVaultRedemption(META_VAULT_2, Wei(200))],
+            },
+            simulate_sub_vaults_results=[Wei(0), Wei(400)],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['simulate_sub_vaults_mock'].await_args_list == [
+            ((META_VAULT_2, Wei(200)),),
+            ((META_VAULT_1, Wei(500)),),
+        ]
+        mocks['redeem_sub_vaults_mock'].assert_awaited_once_with(META_VAULT_1, Wei(500))
+        mocks['wait_synced'].assert_awaited_once_with(BlockNumber(200))
+        assert _submitted_position(mocks).shares_to_redeem == Wei(500)
+
+    async def test_meta_vault_sub_vaults_simulation_revert_stops_redemption(self) -> None:
+        """A reverting simulation stops the top-up without sending a tx."""
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(100),
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={META_VAULT_1: [SubVaultRedemption(VAULT_1, Wei(400))]},
+            simulate_sub_vaults_results=[None],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
+        mocks['wait_synced'].assert_not_called()
+        assert _submitted_position(mocks).shares_to_redeem < Wei(100)
+
+    async def test_meta_vault_dry_run_skips_sub_vaults_redemption(self) -> None:
+        pos = make_position(vault=META_VAULT_1, processed_shares=500)
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(100),
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+                dry_run=True,
+            )
+
+        mocks['redeem_sub_vaults_mock'].assert_not_called()
         mocks['submit_mock'].assert_not_called()
-        get_withdrawable.assert_not_called()
+        assert mocks['simulate_mock'].await_count == 1
 
     async def test_unharvested_vault_skipped(self) -> None:
         """A vault that requires a state update is skipped without redeeming."""
@@ -317,6 +509,54 @@ class TestRedeemPositions:
 
 
 # --- Async function tests (with mocks) ---
+
+
+class TestBuildMetaVaultRedeemOrder:
+    async def test_single_meta_vault(self) -> None:
+        with _mock_redeem_positions(
+            is_meta_vault=lambda vault: vault == META_VAULT_1,
+            sub_vaults_redemptions={
+                META_VAULT_1: [
+                    SubVaultRedemption(VAULT_1, Wei(100)),
+                    SubVaultRedemption(VAULT_2, Wei(200)),
+                ]
+            },
+        ):
+            order = await _build_meta_vault_redeem_order(META_VAULT_1, Wei(300))
+
+        assert order == [SubVaultRedemption(META_VAULT_1, Wei(300))]
+
+    async def test_nested_meta_vault_redeemed_first(self) -> None:
+        with _mock_redeem_positions(
+            is_meta_vault=lambda vault: vault in (META_VAULT_1, META_VAULT_2),
+            sub_vaults_redemptions={
+                META_VAULT_1: [
+                    SubVaultRedemption(META_VAULT_2, Wei(200)),
+                    SubVaultRedemption(VAULT_1, Wei(100)),
+                ],
+                META_VAULT_2: [SubVaultRedemption(VAULT_2, Wei(200))],
+            },
+        ):
+            order = await _build_meta_vault_redeem_order(META_VAULT_1, Wei(300))
+
+        assert order == [
+            SubVaultRedemption(META_VAULT_2, Wei(200)),
+            SubVaultRedemption(META_VAULT_1, Wei(300)),
+        ]
+
+    async def test_nested_meta_vault_with_zero_assets_skipped(self) -> None:
+        with _mock_redeem_positions(
+            is_meta_vault=lambda vault: vault in (META_VAULT_1, META_VAULT_2),
+            sub_vaults_redemptions={
+                META_VAULT_1: [
+                    SubVaultRedemption(META_VAULT_2, Wei(0)),
+                    SubVaultRedemption(VAULT_1, Wei(300)),
+                ],
+            },
+        ):
+            order = await _build_meta_vault_redeem_order(META_VAULT_1, Wei(300))
+
+        assert order == [SubVaultRedemption(META_VAULT_1, Wei(300))]
 
 
 class TestStartupCheck:
@@ -466,12 +706,15 @@ def _mock_startup_checks() -> Generator[None, None, None]:
 @contextmanager
 def _mock_redeem_positions(
     withdrawable: Wei | AsyncMock | None = None,
-    is_meta_vault: bool = False,
+    is_meta_vault: bool | Callable[[ChecksumAddress], bool] = False,
     state_update_required: bool = False,
     submit_results: list[bool] | None = None,
     ltv_exceeded: bool = False,
     minted_shares: Wei | list[Wei] | None = None,
     min_capped_redeem_assets: int = 1,
+    sub_vaults_redemptions: dict[ChecksumAddress, list[SubVaultRedemption]] | None = None,
+    redeem_sub_vaults_results: list[BlockNumber | None] | None = None,
+    simulate_sub_vaults_results: list[Wei | None] | None = None,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Mock setup for redeem_positions tests.
 
@@ -489,6 +732,12 @@ def _mock_redeem_positions(
     the unprocessed_shares cap is the only one exercised unless a test overrides it.
     ``min_capped_redeem_assets`` overrides MIN_CAPPED_REDEEM_ASSETS; it defaults to 1 wei so
     tests can use wei-sized amounts for capped positions while zero is still skipped.
+    ``is_meta_vault`` is a constant or a predicate over the vault address.
+    ``sub_vaults_redemptions`` maps a meta vault to its calculateSubVaultsRedemptions result.
+    ``redeem_sub_vaults_results`` controls per-call receipt blocks of
+    tx_redeem_sub_vaults_assets; ``None`` models a failed tx. Defaults to block 200.
+    ``simulate_sub_vaults_results`` controls per-call results of
+    simulate_redeem_sub_vaults_assets; ``None`` models a revert. Defaults to 1 wei redeemed.
     """
     if isinstance(withdrawable, AsyncMock):
         get_withdrawable = withdrawable
@@ -503,6 +752,25 @@ def _mock_redeem_positions(
         submit_mock = AsyncMock(return_value=True)
 
     simulate_mock = AsyncMock(return_value=True)
+
+    if callable(is_meta_vault):
+        is_meta_vault_mock = AsyncMock(side_effect=is_meta_vault)
+    else:
+        is_meta_vault_mock = AsyncMock(return_value=is_meta_vault)
+
+    redemptions_map = sub_vaults_redemptions or {}
+    get_sub_vaults_redemptions_mock = AsyncMock(
+        side_effect=lambda vault, _assets: redemptions_map.get(vault, [])
+    )
+    if redeem_sub_vaults_results is not None:
+        redeem_sub_vaults_mock = AsyncMock(side_effect=redeem_sub_vaults_results)
+    else:
+        redeem_sub_vaults_mock = AsyncMock(return_value=BlockNumber(200))
+    if simulate_sub_vaults_results is not None:
+        simulate_sub_vaults_mock = AsyncMock(side_effect=simulate_sub_vaults_results)
+    else:
+        simulate_sub_vaults_mock = AsyncMock(return_value=Wei(1))
+    wait_synced = AsyncMock()
 
     vault_contract = MagicMock()
     vault_contract.is_state_update_required = AsyncMock(return_value=state_update_required)
@@ -527,7 +795,14 @@ def _mock_redeem_positions(
 
     with (
         patch(f'{MODULE}.get_withdrawable_assets', new=get_withdrawable),
-        patch(f'{MODULE}.is_meta_vault', new=AsyncMock(return_value=is_meta_vault)),
+        patch(f'{MODULE}.is_meta_vault', new=is_meta_vault_mock),
+        patch(f'{MODULE}.get_sub_vaults_redemptions', new=get_sub_vaults_redemptions_mock),
+        patch(f'{MODULE}.tx_redeem_sub_vaults_assets', new=redeem_sub_vaults_mock),
+        patch(
+            f'{MODULE}.simulate_redeem_sub_vaults_assets',
+            new=simulate_sub_vaults_mock,
+        ),
+        patch(f'{MODULE}.wait_for_execution_endpoints_synced', new=wait_synced),
         patch(f'{MODULE}.VaultContract', return_value=vault_contract),
         patch(
             f'{MODULE}.get_vault_os_token_position',
@@ -541,6 +816,9 @@ def _mock_redeem_positions(
             'submit_mock': submit_mock,
             'simulate_mock': simulate_mock,
             'get_withdrawable': get_withdrawable,
+            'redeem_sub_vaults_mock': redeem_sub_vaults_mock,
+            'simulate_sub_vaults_mock': simulate_sub_vaults_mock,
+            'wait_synced': wait_synced,
         }
 
 
