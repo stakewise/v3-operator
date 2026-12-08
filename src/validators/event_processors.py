@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import struct
 from multiprocessing import Pool
@@ -154,11 +153,18 @@ async def process_network_validator_events_multiprocessing(
     """
     Same as `process_network_validator_events`.
     Use multiprocessing to speed up operator startup.
-    The pool is awaited in an executor thread, so other tasks keep running.
     """
-    parsed_validators = await asyncio.get_running_loop().run_in_executor(
-        None, _parse_network_validator_events_multiprocessing, events
-    )
+    with Pool(processes=settings.concurrency) as pool:
+        results = [
+            pool.apply_async(
+                process_network_validator_event,
+                [event, settings.network_config.GENESIS_FORK_VERSION],
+            )
+            for event in events
+        ]
+        for result in results:
+            result.wait()
+        parsed_validators = [result.get() for result in results]
     return await _split_builder_deposits(events, parsed_validators)
 
 
@@ -225,22 +231,6 @@ async def scan_validators_events(block_number: BlockNumber, is_startup: bool) ->
 
 def create_event_scanner(processor: EventProcessor) -> EventScanner:
     return EventScanner(processor, max_chunk_size=settings.event_scanner_max_chunk_size)
-
-
-def _parse_network_validator_events_multiprocessing(
-    events: list[EventData],
-) -> list[NetworkValidator | None]:
-    with Pool(processes=settings.concurrency) as pool:
-        results = [
-            pool.apply_async(
-                process_network_validator_event,
-                [event, settings.network_config.GENESIS_FORK_VERSION],
-            )
-            for event in events
-        ]
-        for result in results:
-            result.wait()
-        return [result.get() for result in results]
 
 
 def _exclude_counted_builder_deposits(

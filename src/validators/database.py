@@ -46,18 +46,11 @@ class NetworkValidatorCrud(_ConnectionCrud):
             )
 
     def delete_network_validators(self, public_keys: list[HexStr]) -> None:
-        if not public_keys:
-            return
         with self._connect() as conn:
-            conn.execute(
-                f'''DELETE FROM {self.NETWORK_VALIDATORS_TABLE}
-                    WHERE public_key IN ({','.join(['?'] * len(public_keys))})''',
-                public_keys,
+            conn.executemany(
+                f'DELETE FROM {self.NETWORK_VALIDATORS_TABLE} WHERE public_key = ?',
+                [(public_key,) for public_key in public_keys],
             )
-
-    def delete_all_network_validators(self) -> None:
-        with self._connect() as conn:
-            conn.execute(f'DELETE FROM {self.NETWORK_VALIDATORS_TABLE}')
 
     def get_registered_public_keys(self, public_keys: list[HexStr]) -> set[HexStr]:
         """Returns the public keys from the list that are registered."""
@@ -196,10 +189,6 @@ class CheckpointCrud(_ConnectionCrud):
                     ON CONFLICT(name) DO UPDATE SET block = MAX(block, :block)''',
                 {'name': name, 'block': value},
             )
-
-    def delete_checkpoint(self, name: str) -> None:
-        with self._connect() as conn:
-            conn.execute(f'DELETE FROM {self.CHECKPOINTS_TABLE} WHERE name = :name', {'name': name})
 
     def get_validators_checkpoint(self) -> BlockNumber | None:
         checkpoint = self.get_checkpoint(self.CHECKPOINT_VALIDATORS)

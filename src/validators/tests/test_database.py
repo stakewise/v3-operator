@@ -143,15 +143,6 @@ class TestNetworkValidatorCrud:
 
         assert network_validator_crud.get_registered_public_keys([removed, kept]) == {kept}
 
-    def test_delete_all_network_validators(self, network_validator_crud):
-        network_validator_crud.save_network_validators(
-            [NetworkValidator(public_key=faker.validator_public_key(), block_number=BlockNumber(1))]
-        )
-
-        network_validator_crud.delete_all_network_validators()
-
-        assert network_validator_crud.get_last_network_validator() is None
-
     def test_table_name_uses_network(self, network_validator_crud):
         expected = f'{settings.network}_network_validators'
         assert network_validator_crud.NETWORK_VALIDATORS_TABLE == expected
@@ -276,14 +267,6 @@ class TestCheckpointCrud:
         checkpoint_crud.update_checkpoint(name, 50)
         checkpoint_crud.update_checkpoint(name, 40)
         assert checkpoint_crud.get_checkpoint(name) == 50
-
-    def test_delete_checkpoint(self, checkpoint_crud):
-        name = CheckpointCrud.CHECKPOINT_NETWORK_VALIDATORS
-        checkpoint_crud.update_checkpoint(name, 50)
-
-        checkpoint_crud.delete_checkpoint(name)
-
-        assert checkpoint_crud.get_checkpoint(name) is None
 
     def test_checkpoints_are_independent(self, checkpoint_crud):
         assert checkpoint_crud.get_network_validators_checkpoint() is None

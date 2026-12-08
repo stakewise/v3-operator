@@ -8,18 +8,12 @@ so until the fork the next validator index is unknown.
 - Before the fork: 0xB0 deposits are saved as builder deposits, approvals are blocked.
 - At the fork: builder deposits that became validators are added to network validators,
   builders saved as validators by older operator versions are removed, approvals are enabled.
-
-Removal needs the fork slot state. If it is unavailable, network validators loaded
-with the builder deposits filter from an empty table have nothing to remove,
-others are rescanned from genesis.
+  Removal needs the beacon state of the fork slot; without it the resolution fails
+  and is retried, approvals stay blocked.
 """
 
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
 
-from aiohttp import ClientResponseError
 from eth_typing import BlockNumber, BLSPubkey, BLSSignature, HexStr
 from eth_utils import add_0x_prefix
 from sw_utils import is_valid_deposit_data_signature
@@ -42,36 +36,11 @@ from src.validators.database import (
 from src.validators.event_processors import (
     get_latest_deposits,
     process_network_validator_event,
-    scan_validators_events,
 )
 from src.validators.exceptions import ValidatorIndexUnknownError
-from src.validators.ipfs import load_genesis_validators
 from src.validators.typings import NetworkValidator
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class _ProcessState:
-    # Network validators in the database were loaded by this process
-    # with the builder deposits filter, from an empty table.
-    network_validators_filtered: bool = False
-
-
-_state = _ProcessState()
-
-
-class _ForkStateUnavailableError(Exception):
-    """The consensus node has no beacon state of the Glamsterdam fork slot."""
-
-
-def mark_network_validators_filtered_if_empty() -> None:
-    """
-    Call it at startup before the network validators are loaded or scanned.
-    The flag lives in memory only: after a restart the database is no longer known to be filtered.
-    """
-    if NetworkValidatorCrud().get_last_network_validator() is None:
-        _state.network_validators_filtered = True
 
 
 async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
@@ -93,28 +62,9 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
         logger.info('Waiting for network validators to be scanned to the chain head')
         return
 
-    removed: list[HexStr] = []
-    try:
-        removed = await _get_onboarded_builders(
-            chain_head=chain_head, to_block=network_validators_block
-        )
-    except _ForkStateUnavailableError as e:
-        if _state.network_validators_filtered:
-            logger.warning(
-                'Skipping removal of the builders onboarded at the Glamsterdam fork: %s. '
-                'Network validators were scanned with the builder deposits filter.',
-                e,
-            )
-        else:
-            logger.warning(
-                'The consensus node has no beacon state of the Glamsterdam fork (%s), '
-                'so the builders onboarded at the fork cannot be removed from network validators. '
-                'Rescanning network validators from genesis with the builder deposits filter, '
-                'this takes a while. Use an archive consensus endpoint to avoid the rescan.',
-                e,
-            )
-            await _rescan_network_validators(chain_head)
-
+    removed = await _get_onboarded_builders(
+        chain_head=chain_head, to_block=network_validators_block
+    )
     added = await _get_builder_deposit_validators(chain_head)
 
     with transaction() as connection:
@@ -191,8 +141,7 @@ async def _get_onboarded_builders(chain_head: ChainHead, to_block: BlockNumber) 
     """
     fork_state_id = str(settings.network_config.GLAMSTERDAM_SLOT)
 
-    with _fork_state_access():
-        builders = await consensus_client.get_builders(state_id=fork_state_id)
+    builders = await consensus_client.get_builders(state_id=fork_state_id)
     public_keys = NetworkValidatorCrud().get_registered_public_keys(
         [add_0x_prefix(b['builder']['pubkey']) for b in builders]
     )
@@ -204,8 +153,7 @@ async def _get_onboarded_builders(chain_head: ChainHead, to_block: BlockNumber) 
     if not public_keys:
         return []
 
-    with _fork_state_access():
-        pending_deposits = await consensus_client.get_pending_deposits(fork_state_id)
+    pending_deposits = await consensus_client.get_pending_deposits(fork_state_id)
     public_keys -= _get_valid_pending_deposit_public_keys(pending_deposits, public_keys)
     if not public_keys:
         return []
@@ -250,29 +198,3 @@ async def _get_glamsterdam_first_block_number() -> BlockNumber:
     """
     head = await get_chain_epoch_head(settings.network_config.GLAMSTERDAM_EPOCH)
     return BlockNumber(head.block_number + 1)
-
-
-async def _rescan_network_validators(chain_head: ChainHead) -> None:
-    """Drops network validators with their scan state and loads them again with the filter."""
-    with transaction() as connection:
-        NetworkValidatorCrud(connection).delete_all_network_validators()
-        BuilderDepositCrud(connection).delete_all_builder_deposits()
-        checkpoint_crud = CheckpointCrud(connection)
-        checkpoint_crud.delete_checkpoint(checkpoint_crud.CHECKPOINT_NETWORK_VALIDATORS)
-
-    # Everything loaded from now on is filtered, even if the rescan below is interrupted
-    _state.network_validators_filtered = True
-    await load_genesis_validators()
-    await scan_validators_events(chain_head.block_number, is_startup=True)
-
-
-@contextmanager
-def _fork_state_access() -> Iterator[None]:
-    """
-    Clients answer differently for a pruned state (404, 400, 500), 5xx are retried by sw-utils.
-    Other errors, like timeouts, are not about the state and propagate.
-    """
-    try:
-        yield
-    except ClientResponseError as e:
-        raise _ForkStateUnavailableError(f'HTTP {e.status}') from e

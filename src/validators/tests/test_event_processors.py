@@ -1,4 +1,3 @@
-import threading
 from multiprocessing.dummy import Pool as ThreadPool
 from unittest import mock
 
@@ -28,10 +27,12 @@ from src.validators.event_processors import (
 from src.validators.tests.factories import (
     FORK_SLOT,
     create_deposit_event,
+    get_builder_deposit_keys,
     get_public_key,
     patch_block_slot,
     patch_deposit_signature,
     patch_tail_events,
+    run_network_validators_processor,
     save_network_validator,
 )
 from src.validators.typings import BuilderDeposit
@@ -207,22 +208,6 @@ class TestProcessNetworkValidatorEvents:
             BuilderDeposit(public_key=get_public_key(before_fork), block_number=10)
         ]
 
-    async def test_multiprocessing_parsing_does_not_block_event_loop(self):
-        parsing_threads: list[int] = []
-
-        def parse(events: list) -> list:
-            parsing_threads.append(threading.get_ident())
-            return [None] * len(events)
-
-        with mock.patch(
-            'src.validators.event_processors._parse_network_validator_events_multiprocessing',
-            side_effect=parse,
-        ):
-            await process_network_validator_events_multiprocessing([create_deposit_event()])
-
-        assert parsing_threads
-        assert parsing_threads[0] != threading.get_ident()
-
     async def test_only_builder_credentials_fetch_block(self, validators_db, fork_epoch):
         events = [
             create_deposit_event(withdrawal_credentials_prefix=b'\x01'),
@@ -274,15 +259,15 @@ class TestNetworkValidatorsProcessor:
         to_block = BlockNumber(100_000)
 
         with mock.patch('src.validators.event_processors.Pool', ThreadPool):
-            await _process_events([validator_event, builder_event], to_block, processor_class)
+            await run_network_validators_processor(
+                [validator_event, builder_event], to_block, processor_class
+            )
 
         crud = NetworkValidatorCrud()
         assert crud.get_next_validator_index([]) == 1
         assert crud.is_validator_registered(get_public_key(validator_event))
         assert not crud.is_validator_registered(get_public_key(builder_event))
-        assert [d.public_key for d in BuilderDepositCrud().get_builder_deposits()] == [
-            get_public_key(builder_event)
-        ]
+        assert get_builder_deposit_keys() == [get_public_key(builder_event)]
         assert CheckpointCrud().get_network_validators_checkpoint() == to_block
 
     async def test_top_up_of_counted_public_key_is_dropped(self, validators_db, fork_epoch):
@@ -294,10 +279,10 @@ class TestNetworkValidatorsProcessor:
             create_deposit_event(public_key=same_batch, withdrawal_credentials_prefix=b'\xb0'),
         ]
 
-        await _process_events(events, BlockNumber(100_000))
+        await run_network_validators_processor(events, BlockNumber(100_000))
 
         assert NetworkValidatorCrud().get_next_validator_index([]) == 2
-        assert BuilderDepositCrud().get_builder_deposits() == []
+        assert not BuilderDepositCrud().has_builder_deposits()
 
     async def test_validator_deposit_after_builder_deposit_in_one_batch_is_validator(
         self, validators_db, fork_epoch
@@ -308,12 +293,12 @@ class TestNetworkValidatorsProcessor:
             create_deposit_event(public_key=public_key, withdrawal_credentials_prefix=b'\x01'),
         ]
 
-        await _process_events(events, BlockNumber(100_000))
+        await run_network_validators_processor(events, BlockNumber(100_000))
 
         crud = NetworkValidatorCrud()
         assert crud.get_next_validator_index([]) == 1
         assert crud.is_validator_registered(public_key)
-        assert BuilderDepositCrud().get_builder_deposits() == []
+        assert not BuilderDepositCrud().has_builder_deposits()
 
     async def test_saves_in_one_transaction(self, validators_db, fork_epoch):
         events = [
@@ -325,10 +310,10 @@ class TestNetworkValidatorsProcessor:
             mock.patch.object(CheckpointCrud, 'update_checkpoint', side_effect=RuntimeError),
             pytest.raises(RuntimeError),
         ):
-            await _process_events(events, BlockNumber(100_000))
+            await run_network_validators_processor(events, BlockNumber(100_000))
 
         assert NetworkValidatorCrud().get_last_network_validator() is None
-        assert BuilderDepositCrud().get_builder_deposits() == []
+        assert not BuilderDepositCrud().has_builder_deposits()
 
 
 class TestGetLatestDeposits:
@@ -365,14 +350,3 @@ class TestGetLatestDeposits:
             public_keys, _ = await get_latest_deposits()
 
         assert NetworkValidatorCrud().get_next_validator_index(list(public_keys)) == 4
-
-
-async def _process_events(
-    events: list,
-    to_block: BlockNumber,
-    processor_class: type[NetworkValidatorsProcessor] = NetworkValidatorsProcessor,
-) -> None:
-    with mock.patch('src.validators.event_processors.ValidatorsRegistryContract'):
-        processor = processor_class()
-    with patch_deposit_signature(), patch_block_slot(lambda _: FORK_SLOT - 1):
-        await processor.process_events(events, to_block)
