@@ -2,6 +2,7 @@ import logging
 from collections import defaultdict
 from dataclasses import replace
 
+import aioitertools
 from eth_typing import BlockNumber, ChecksumAddress
 from sw_utils import OsTokenConverter
 from web3.types import Wei
@@ -110,9 +111,18 @@ async def assign_shares_to_redeem_at_block(
     total_redemption_shares: Wei,
     block_number: BlockNumber,
 ) -> list[OsTokenPosition]:
-    """Assign shares to redeem, capping each position by the owner's live osToken
-    position at ``block_number``. Used by both the operator and the redeemer bot;
-    the callers pass different budgets."""
+    """
+    Iterate pre-enriched positions (processed_shares already set from on-chain) and set
+    shares_to_redeem on each, stopping once the budget is exhausted.
+    Used by both the operator and the redeemer bot; the callers pass different budgets.
+
+    Rules:
+    - Each position's unprocessed_shares is capped by the owner's live osToken position
+      (vault.osTokenPositions(owner)) at ``block_number``.
+    - Positions with capped unprocessed shares <= 1 are skipped (1 wei rounding tolerance).
+    - Each position's shares_to_redeem is set to min(capped unprocessed shares, remaining_budget).
+    - Iteration stops as soon as the cumulative shares_to_redeem reaches total_redemption_shares.
+    """
     if total_redemption_shares <= 0:
         return []
 
@@ -121,12 +131,24 @@ async def assign_shares_to_redeem_at_block(
     if not unprocessed_positions:
         return []
 
-    live_shares = [ls async for ls in iter_live_shares(unprocessed_positions, block_number)]
-    return _assign_shares_to_redeem(
-        unprocessed_positions,
-        total_redemption_shares=total_redemption_shares,
-        live_shares=live_shares,
-    )
+    redeemable: list[OsTokenPosition] = []
+    remaining_shares = total_redemption_shares
+
+    async for position, live_shares in aioitertools.zip(
+        unprocessed_positions, iter_live_shares(unprocessed_positions, block_number)
+    ):
+        unprocessed_shares = Wei(min(position.unprocessed_shares, live_shares))
+        # Skip fully processed (or dead) positions; tolerate 1 wei rounding error.
+        if unprocessed_shares <= 1:
+            continue
+
+        capped_unprocessed = Wei(min(unprocessed_shares, remaining_shares))
+        redeemable.append(replace(position, shares_to_redeem=capped_unprocessed))
+        remaining_shares -= capped_unprocessed  # type: ignore
+        if remaining_shares <= 0:
+            return redeemable
+
+    return redeemable
 
 
 async def get_vault_os_token_position(
@@ -150,41 +172,3 @@ async def get_vault_os_token_position(
         minted_shares=minted_shares,
         ltv=ltv,
     )
-
-
-def _assign_shares_to_redeem(
-    positions: list[OsTokenPosition],
-    total_redemption_shares: Wei,
-    live_shares: list[Wei],
-) -> list[OsTokenPosition]:
-    """
-    Iterate pre-enriched positions (processed_shares already set from on-chain) and set
-    shares_to_redeem on each, stopping once the budget is exhausted.
-    ``live_shares`` is aligned index-wise with ``positions``.
-
-    Rules:
-    - Each position's unprocessed_shares is capped by the owner's live osToken position
-      (vault.osTokenPositions(owner)).
-    - Positions with capped unprocessed shares <= 1 are skipped (1 wei rounding tolerance).
-    - Each position's shares_to_redeem is set to min(capped unprocessed shares, remaining_budget).
-    - Iteration stops as soon as the cumulative shares_to_redeem reaches total_redemption_shares.
-    """
-    if total_redemption_shares <= 0:
-        return []
-
-    redeemable: list[OsTokenPosition] = []
-    remaining_shares = total_redemption_shares
-
-    for index, position in enumerate(positions):
-        unprocessed_shares = Wei(min(position.unprocessed_shares, live_shares[index]))
-        # Skip fully processed (or dead) positions; tolerate 1 wei rounding error.
-        if unprocessed_shares <= 1:
-            continue
-
-        capped_unprocessed = Wei(min(unprocessed_shares, remaining_shares))
-        redeemable.append(replace(position, shares_to_redeem=capped_unprocessed))
-        remaining_shares -= capped_unprocessed  # type: ignore
-        if remaining_shares <= 0:
-            return redeemable
-
-    return redeemable

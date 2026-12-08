@@ -19,7 +19,6 @@ from src.redemptions.os_token_converter import (
     os_token_vault_controller_contract,
 )
 from src.redemptions.tasks import (
-    _assign_shares_to_redeem,
     aggregate_redemption_assets_by_vaults,
     assign_shares_to_redeem_at_block,
     get_redemption_assets,
@@ -29,7 +28,7 @@ from src.redemptions.tests.factories import (
     make_async_gen,
     make_position,
 )
-from src.redemptions.typings import RedeemablePositions
+from src.redemptions.typings import OsTokenPosition, RedeemablePositions
 
 VAULT_1 = Web3.to_checksum_address('0x' + '11' * 20)
 VAULT_2 = Web3.to_checksum_address('0x' + '22' * 20)
@@ -86,32 +85,27 @@ class TestGetRedemptionAssets:
 
 
 class TestAssignSharesToRedeem:
-    def test_all_shares_processed(self) -> None:
+    async def test_all_shares_processed(self) -> None:
         pos = make_position(leaf_shares=1000, processed_shares=1000)
-        result = _assign_shares_to_redeem(
-            [pos], total_redemption_shares=Wei(10**18), live_shares=[Wei(1000)]
-        )
+        result = await self.assign([pos], total_redemption_shares=Wei(10**18), live_shares=[])
         assert result == []
 
-    def test_partial_processed_shares(self) -> None:
+    async def test_partial_processed_shares(self) -> None:
         pos = make_position(leaf_shares=1000, processed_shares=300)
-        result = _assign_shares_to_redeem(
-            [pos], total_redemption_shares=Wei(10**18), live_shares=[Wei(700)]
-        )
+        result = await self.assign([pos], total_redemption_shares=Wei(10**18), live_shares=[700])
         assert len(result) == 1
         assert result[0].processed_shares == Wei(300)
         assert result[0].unprocessed_shares == Wei(700)
         assert result[0].shares_to_redeem == Wei(700)
         assert result[0].leaf_shares == Wei(1000)
 
-    def test_multiple_positions_mixed(self) -> None:
+    async def test_multiple_positions_mixed(self) -> None:
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=1000)
         pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=2000, processed_shares=500)
 
-        result = _assign_shares_to_redeem(
-            [pos1, pos2],
-            total_redemption_shares=Wei(10**18),
-            live_shares=[Wei(1000), Wei(1500)],
+        # Live shares are fetched only for the unprocessed pos2.
+        result = await self.assign(
+            [pos1, pos2], total_redemption_shares=Wei(10**18), live_shares=[1500]
         )
         assert len(result) == 1
         assert result[0].owner == OWNER_2
@@ -119,24 +113,20 @@ class TestAssignSharesToRedeem:
         assert result[0].unprocessed_shares == Wei(1500)
         assert result[0].shares_to_redeem == Wei(1500)
 
-    def test_cap_trims_last_position(self) -> None:
+    async def test_cap_trims_last_position(self) -> None:
         pos = make_position(leaf_shares=1000, processed_shares=0)
-        result = _assign_shares_to_redeem(
-            [pos], total_redemption_shares=Wei(400), live_shares=[Wei(1000)]
-        )
+        result = await self.assign([pos], total_redemption_shares=Wei(400), live_shares=[1000])
         assert len(result) == 1
         assert result[0].processed_shares == Wei(0)
         assert result[0].unprocessed_shares == Wei(1000)
         assert result[0].shares_to_redeem == Wei(400)
 
-    def test_cap_stops_after_first_position(self) -> None:
+    async def test_cap_stops_after_first_position(self) -> None:
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
         pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=2000, processed_shares=0)
 
-        result = _assign_shares_to_redeem(
-            [pos1, pos2],
-            total_redemption_shares=Wei(1000),
-            live_shares=[Wei(1000), Wei(2000)],
+        result = await self.assign(
+            [pos1, pos2], total_redemption_shares=Wei(1000), live_shares=[1000, 2000]
         )
         assert len(result) == 1
         assert result[0].owner == OWNER_1
@@ -144,14 +134,12 @@ class TestAssignSharesToRedeem:
         assert result[0].unprocessed_shares == Wei(1000)
         assert result[0].shares_to_redeem == Wei(1000)
 
-    def test_live_shares_caps_position_and_frees_budget(self) -> None:
+    async def test_live_shares_caps_position_and_frees_budget(self) -> None:
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
         pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=2000, processed_shares=0)
 
-        result = _assign_shares_to_redeem(
-            [pos1, pos2],
-            total_redemption_shares=Wei(1000),
-            live_shares=[Wei(400), Wei(2000)],
+        result = await self.assign(
+            [pos1, pos2], total_redemption_shares=Wei(1000), live_shares=[400, 2000]
         )
         assert len(result) == 2
         assert result[0].owner == OWNER_1
@@ -161,18 +149,27 @@ class TestAssignSharesToRedeem:
         assert result[1].shares_to_redeem == Wei(600)
         assert result[1].leaf_shares == Wei(2000)
 
-    def test_live_shares_zero_skips_position_entirely(self) -> None:
+    async def test_live_shares_zero_skips_position_entirely(self) -> None:
         pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
         pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=2000, processed_shares=0)
 
-        result = _assign_shares_to_redeem(
-            [pos1, pos2],
-            total_redemption_shares=Wei(10**18),
-            live_shares=[Wei(0), Wei(2000)],
+        result = await self.assign(
+            [pos1, pos2], total_redemption_shares=Wei(10**18), live_shares=[0, 2000]
         )
         assert len(result) == 1
         assert result[0].owner == OWNER_2
         assert result[0].shares_to_redeem == Wei(2000)
+
+    @staticmethod
+    async def assign(
+        positions: list[OsTokenPosition], total_redemption_shares: Wei, live_shares: list[int]
+    ) -> list[OsTokenPosition]:
+        with mock.patch('src.redemptions.tasks.iter_live_shares', new=make_async_gen(live_shares)):
+            return await assign_shares_to_redeem_at_block(
+                positions,
+                total_redemption_shares=total_redemption_shares,
+                block_number=BlockNumber(123),
+            )
 
 
 class TestAssignSharesToRedeemAtBlock:
