@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Callable, Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,12 +14,13 @@ from src.redemptions.commands.process_redeemer import (
     MIN_CAPPED_REDEEM_ASSETS,
     WITHDRAWABLE_ASSETS_HAIRCUT_BPS,
     _build_meta_vault_redeem_order,
+    _redeem_os_token_positions,
     _startup_check,
     process,
     redeem_positions,
 )
 from src.redemptions.os_token_converter import OsTokenConverter
-from src.redemptions.tests.factories import make_position, make_tree
+from src.redemptions.tests.factories import make_async_gen, make_position, make_tree
 from src.redemptions.typings import OsTokenPosition, VaultOsTokenPosition
 
 MODULE = 'src.redemptions.commands.process_redeemer'
@@ -237,7 +238,7 @@ class TestRedeemPositions:
         assert second_position.owner == OWNER_2 and second_position.shares_to_redeem == Wei(199)
 
     async def test_pre_capped_shares_to_redeem_submitted_not_unprocessed(self) -> None:
-        """assign_shares_to_redeem may cap shares_to_redeem below unprocessed_shares.
+        """assign_shares_to_redeem_at_block may cap shares_to_redeem below unprocessed_shares.
         redeem_positions must submit the pre-capped value, not re-derive from unprocessed_shares."""
         # unprocessed_shares = 1000, but budget was exhausted mid-position
         pos = make_position(leaf_shares=1000, processed_shares=0, shares_to_redeem=400)
@@ -477,10 +478,10 @@ class TestRedeemPositions:
         # The first position fails but the round continues to the second
         assert mocks['submit_mock'].await_count == 2
 
-    async def test_zero_live_position_skipped_prefix_budget_not_reallocated(self) -> None:
-        """A position whose owner has fully repaid or been liquidated (minted_shares == 0)
-        is skipped without redeeming. Because shares_to_redeem is pre-assigned by a fixed
-        prefix pass, a later position's budget is unaffected by the skip."""
+    async def test_zero_live_position_skipped_other_positions_unchanged(self) -> None:
+        """A position whose owner has fully repaid or been liquidated since the allocation
+        (minted_shares == 0) is skipped without redeeming. The pre-assigned shares_to_redeem
+        of later positions are not changed by the skip."""
         pos1 = make_position(
             vault=VAULT_1,
             owner=OWNER_1,
@@ -627,11 +628,11 @@ class TestProcess:
         mocks['mock_redeem'].assert_not_called()
 
     async def test_no_eligible_positions(self) -> None:
-        """IPFS returns positions but assign_shares_to_redeem filters them all out."""
+        """IPFS returns positions but assign_shares_to_redeem_at_block filters them all out."""
         pos = make_position(leaf_shares=1000)
         with (
             _mock_process(positions=[pos]) as mocks,
-            patch(f'{MODULE}.assign_shares_to_redeem', new=AsyncMock(return_value=[])),
+            patch(f'{MODULE}.assign_shares_to_redeem_at_block', new=AsyncMock(return_value=[])),
         ):
             mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(1000))
             mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
@@ -686,6 +687,33 @@ class TestProcess:
 
         mocks['mock_update_state'].assert_awaited_once()
         mocks['mock_redeem'].assert_not_awaited()
+
+    async def test_repaid_position_frees_budget_for_later_positions(self) -> None:
+        """A position whose owner has repaid (live shares 0) takes no budget, so the
+        whole queue is redeemed in one round by the later positions."""
+        positions = [
+            make_position(
+                vault=VAULT_1, owner=OWNER_1, leaf_shares=30, processed_shares=0, index=0
+            ),
+            make_position(
+                vault=VAULT_2, owner=OWNER_2, leaf_shares=50, processed_shares=0, index=1
+            ),
+            make_position(
+                vault=VAULT_2, owner=OWNER_1, leaf_shares=50, processed_shares=0, index=2
+            ),
+        ]
+
+        with _mock_process(
+            positions=positions, mock_assign=False, live_shares=[0, 50, 50]
+        ) as mocks:
+            mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(100))
+            mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
+
+            await _redeem_os_token_positions(min_queued_assets=Gwei(0))
+
+        assigned = mocks['mock_redeem'].await_args.kwargs['os_token_positions']
+        assert [position.index for position in assigned] == [1, 2]
+        assert [position.shares_to_redeem for position in assigned] == [Wei(50), Wei(50)]
 
 
 # --- Helpers ---
@@ -830,6 +858,8 @@ def _submitted_position(mocks: dict[str, MagicMock], index: int = 0) -> OsTokenP
 @contextmanager
 def _mock_process(
     positions: list[OsTokenPosition] | None = None,
+    mock_assign: bool = True,
+    live_shares: list[int] | None = None,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Common mock setup for process() tests."""
     positions = positions or []
@@ -857,9 +887,21 @@ def _mock_process(
             f'{MODULE}.fetch_positions_with_processed_shares',
             new=AsyncMock(return_value=positions),
         ),
-        patch(
-            f'{MODULE}.assign_shares_to_redeem',
-            new=AsyncMock(return_value=positions),
+        (
+            patch(
+                f'{MODULE}.assign_shares_to_redeem_at_block',
+                new=AsyncMock(return_value=positions),
+            )
+            if mock_assign
+            else nullcontext()
+        ),
+        (
+            nullcontext()
+            if mock_assign
+            else patch(
+                'src.redemptions.tasks.iter_live_shares',
+                new=make_async_gen(live_shares or []),
+            )
         ),
         patch(
             f'{MODULE}.update_processed_shares_cache',
