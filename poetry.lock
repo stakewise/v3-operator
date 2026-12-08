@@ -4338,8 +4338,8 @@ web3 = "==7.14.1"
 [package.source]
 type = "git"
 url = "https://github.com/stakewise/sw-utils.git"
-reference = "v0.17.0a1"
-resolved_reference = "06014b70d4ca73117352466fef5f17a688442f0b"
+reference = "v0.17.0a2"
+resolved_reference = "9f55a1cfbaf247d90c55e7c6392ab524d4259576"
 
 [[package]]
 name = "tenacity"
@@ -4855,4 +4855,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.13"
-content-hash = "2e5c00dd59a9d020357f91772b29a7325a841437cd7bd5b165b8a2b6bebc0c22"
+content-hash = "bc51e3234e2cbd18f1548ca69c083692b8ec49af46c6b59af42cbd21461fc854"

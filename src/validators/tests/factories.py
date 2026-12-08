@@ -13,11 +13,8 @@ from web3.types import EventData, Gwei
 
 from src.config.networks import HOODI, NETWORKS
 from src.config.settings import MIN_ACTIVATION_BALANCE_GWEI, settings
-from src.validators.database import (
-    BuilderDepositCrud,
-    NetworkValidatorCrud,
-    transaction,
-)
+from src.validators.database import BuilderDepositCrud, NetworkValidatorCrud
+from src.validators.event_processors import NetworkValidatorsProcessor
 from src.validators.typings import (
     BuilderDeposit,
     ConsensusValidator,
@@ -98,6 +95,10 @@ def get_public_key(event: EventData) -> HexStr:
     return Web3.to_hex(event['args']['pubkey'])
 
 
+def get_builder_deposit_keys() -> list[HexStr]:
+    return [d.public_key for d in BuilderDepositCrud().get_builder_deposits()]
+
+
 def save_network_validator(block_number: BlockNumber, public_key: HexStr | None = None) -> HexStr:
     public_key = public_key or faker.validator_public_key()
     NetworkValidatorCrud().save_network_validators(
@@ -114,19 +115,24 @@ def save_builder_deposit(block_number: BlockNumber, public_key: HexStr | None = 
     return public_key
 
 
-def get_builder_deposits() -> list[BuilderDeposit]:
-    with transaction() as connection:
-        rows = connection.execute(
-            f'SELECT public_key, block_number FROM {BuilderDepositCrud().BUILDER_DEPOSITS_TABLE} '
-            'ORDER BY block_number'
-        ).fetchall()
-    return [BuilderDeposit(public_key=row[0], block_number=row[1]) for row in rows]
+async def run_network_validators_processor(
+    events: list[EventData],
+    to_block: BlockNumber,
+    processor_class: type[NetworkValidatorsProcessor] = NetworkValidatorsProcessor,
+    slot_by_block: Callable[[int], int] = lambda _: FORK_SLOT - 1,
+) -> None:
+    with mock.patch('src.validators.event_processors.ValidatorsRegistryContract'):
+        processor = processor_class()
+    with patch_deposit_signature(), patch_block_slot(slot_by_block):
+        await processor.process_events(events, to_block)
 
 
 @contextmanager
-def patch_deposit_signature(is_valid: bool | Callable[..., bool] = True) -> Iterator[None]:
+def patch_deposit_signature(
+    is_valid: bool | Callable[..., bool] = True, target: str = 'src.validators.event_processors'
+) -> Iterator[None]:
     with mock.patch(
-        'src.validators.event_processors.is_valid_deposit_data_signature',
+        f'{target}.is_valid_deposit_data_signature',
         side_effect=is_valid if callable(is_valid) else lambda *_: is_valid,
     ):
         yield

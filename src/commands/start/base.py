@@ -13,13 +13,14 @@ from src.common.metrics import metrics, metrics_server
 from src.common.protocol_config import update_oracles_cache
 from src.common.startup_check import check_db_events_logs
 from src.common.tasks import BaseTask, MetricsTask
-from src.common.utils import get_build_version
+from src.common.utils import error_verbose, get_build_version
 from src.config.settings import settings
 from src.exits.tasks import ExitSignatureTask
 from src.harvest.tasks import HarvestTask
 from src.nodewise.commands.node_start import main as run_nodes
 from src.reward_splitter.tasks import SplitRewardTask
 from src.telemetry.tasks import TelemetryTask
+from src.validators.builders_onboarding import resolve_builders_onboarding
 from src.validators.database import (
     BuilderDepositCrud,
     CheckpointCrud,
@@ -143,6 +144,12 @@ class ValidatorTask(BaseTask):
     async def process_block(self, interrupt_handler: InterruptHandler) -> None:
         chain_head = await get_chain_finalized_head()
         await scan_validators_events(block_number=chain_head.block_number, is_startup=False)
+        try:
+            await resolve_builders_onboarding(chain_head)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Approvals stay blocked until resolved, other subtasks must keep running
+            metrics.exception_count.labels(network=settings.network).inc()
+            error_verbose('Failed to resolve builders onboarding, validator approvals stay blocked')
         subtasks = [self.validator_registration_subtask.process()]
         if not settings.disable_withdrawals:
             subtasks.append(self.validator_withdrawal_subtask.process())

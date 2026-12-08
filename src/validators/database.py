@@ -45,6 +45,13 @@ class NetworkValidatorCrud(_ConnectionCrud):
                 ],
             )
 
+    def delete_network_validators(self, public_keys: list[HexStr]) -> None:
+        with self._connect() as conn:
+            conn.executemany(
+                f'DELETE FROM {self.NETWORK_VALIDATORS_TABLE} WHERE public_key = ?',
+                [(public_key,) for public_key in public_keys],
+            )
+
     def get_registered_public_keys(self, public_keys: list[HexStr]) -> set[HexStr]:
         """Returns the public keys from the list that are registered."""
         if not public_keys:
@@ -113,6 +120,14 @@ class BuilderDepositCrud(_ConnectionCrud):
     def BUILDER_DEPOSITS_TABLE(self) -> str:
         return f'{settings.network}_builder_deposits'
 
+    def get_builder_deposits(self) -> list[BuilderDeposit]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f'SELECT public_key, block_number FROM {self.BUILDER_DEPOSITS_TABLE} '
+                'ORDER BY block_number'
+            ).fetchall()
+        return [BuilderDeposit(public_key=row[0], block_number=row[1]) for row in rows]
+
     def has_builder_deposits(self) -> bool:
         with self._connect() as conn:
             row = conn.execute(f'SELECT 1 FROM {self.BUILDER_DEPOSITS_TABLE} LIMIT 1').fetchone()
@@ -126,6 +141,10 @@ class BuilderDepositCrud(_ConnectionCrud):
                 ' VALUES(:public_key, :block_number) ON CONFLICT DO NOTHING',
                 [dataclasses.asdict(deposit) for deposit in deposits],
             )
+
+    def delete_all_builder_deposits(self) -> None:
+        with self._connect() as conn:
+            conn.execute(f'DELETE FROM {self.BUILDER_DEPOSITS_TABLE}')
 
     def setup(self) -> None:
         """Creates tables."""
