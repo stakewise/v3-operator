@@ -12,6 +12,7 @@ from src.common.app_state import AppState
 from src.common.clients import execution_client
 from src.common.consensus import get_chain_latest_head
 from src.common.contracts import VaultContract
+from src.common.execution import wait_for_payload_expected_withdrawals
 from src.common.metrics import metrics
 from src.common.protocol_config import get_protocol_config
 from src.common.typings import PendingPartialWithdrawal
@@ -84,7 +85,7 @@ class ValidatorWithdrawalSubtask(WithdrawalIntervalMixin):
     ):
         self.relayer = relayer
 
-    # pylint: disable-next=too-many-locals
+    # pylint: disable-next=too-many-locals,too-many-return-statements
     async def process(self) -> None:
         """
         Every N hours check the exit queue and submit partial withdrawals if needed.
@@ -93,6 +94,15 @@ class ValidatorWithdrawalSubtask(WithdrawalIntervalMixin):
         protocol_config = await get_protocol_config()
         app_state = AppState()
         if not await self._is_withdrawal_interval_passed(app_state, chain_head):
+            return
+
+        # Block N+1 (the payload of the head slot) is revealed later in the same slot.
+        payload_expected_withdrawals = await wait_for_payload_expected_withdrawals(chain_head)
+        if payload_expected_withdrawals is None:
+            logger.warning(
+                'Skipping withdrawals check: block %s is not available yet',
+                chain_head.block_number + 1,
+            )
             return
 
         vault_public_keys = {val.public_key for val in VaultValidatorCrud().get_vault_validators()}
@@ -120,6 +130,7 @@ class ValidatorWithdrawalSubtask(WithdrawalIntervalMixin):
             pending_partial_withdrawals=pending_partial_withdrawals,
             block_number=chain_head.block_number,
             redemption_assets=redemption_assets,
+            payload_expected_withdrawals=payload_expected_withdrawals,
         )
 
         metrics.queued_assets.labels(network=settings.network).set(int(exit_queue.missing))

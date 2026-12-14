@@ -1,3 +1,5 @@
+import logging
+from typing import Generator
 from unittest import mock
 
 import pytest
@@ -7,9 +9,8 @@ from web3.types import BlockNumber, Gwei, Wei
 
 from src.common.app_state import AppState
 from src.common.tests.factories import create_chain_head
-from src.common.tests.utils import ether_to_gwei
+from src.common.tests.utils import ether_to_gwei, patch_settings
 from src.common.typings import PendingPartialWithdrawal, Singleton
-from src.config.networks import HOODI
 from src.config.settings import WITHDRAWALS_INTERVAL, settings
 from src.validators.database import VaultValidatorCrud
 from src.validators.tests.factories import create_consensus_validator
@@ -34,6 +35,14 @@ def reset_app_state():
     Singleton._instances.pop(AppState, None)
     yield
     Singleton._instances.pop(AppState, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_payload_expected_withdrawals() -> Generator[mock.AsyncMock, None, None]:
+    with mock.patch(
+        'src.withdrawals.tasks.wait_for_payload_expected_withdrawals', return_value=[]
+    ) as mocked_payload_expected_withdrawals:
+        yield mocked_payload_expected_withdrawals
 
 
 def test_get_partial_withdrawals():
@@ -285,9 +294,7 @@ def test_get_partial_withdrawals():
     assert result == expected
 
 
-async def test_get_withdrawals(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals(fake_settings):
     # correct partial withdrawals when capacity is sufficient
     chain_head = create_chain_head(epoch=500)
     queued_assets = ether_to_gwei(20)
@@ -349,35 +356,33 @@ async def test_get_withdrawals(data_dir):
     assert result == expected
 
     # empty when partial withdrawals capacity is insufficient and full withdrawals disabled
-    settings.disable_full_withdrawals = True
-
-    chain_head = create_chain_head(epoch=500)
-    queued_assets = ether_to_gwei(100)
-    consensus_validators = [
-        create_consensus_validator(
-            public_key='0x1',
-            balance=ether_to_gwei(40),
-            status=ValidatorStatus.ACTIVE_ONGOING,
-            activation_epoch=90,
-        ),
-        create_consensus_validator(
-            public_key='0x2',
-            balance=ether_to_gwei(50),
-            status=ValidatorStatus.ACTIVE_ONGOING,
-            activation_epoch=85,
-        ),
-    ]
-    result = await _get_withdrawals(
-        chain_head=chain_head,
-        buffer=Gwei(0),
-        queued_assets=queued_assets,
-        consensus_validators=consensus_validators,
-        pending_partial_withdrawals=[],
-        validator_min_active_epochs=10,
-        oracle_exit_indexes=set(),
-    )
-    assert result == {'0x1': ether_to_gwei(8), '0x2': ether_to_gwei(18)}
-    settings.disable_full_withdrawals = False
+    with patch_settings('disable_full_withdrawals', True):
+        chain_head = create_chain_head(epoch=500)
+        queued_assets = ether_to_gwei(100)
+        consensus_validators = [
+            create_consensus_validator(
+                public_key='0x1',
+                balance=ether_to_gwei(40),
+                status=ValidatorStatus.ACTIVE_ONGOING,
+                activation_epoch=90,
+            ),
+            create_consensus_validator(
+                public_key='0x2',
+                balance=ether_to_gwei(50),
+                status=ValidatorStatus.ACTIVE_ONGOING,
+                activation_epoch=85,
+            ),
+        ]
+        result = await _get_withdrawals(
+            chain_head=chain_head,
+            buffer=Gwei(0),
+            queued_assets=queued_assets,
+            consensus_validators=consensus_validators,
+            pending_partial_withdrawals=[],
+            validator_min_active_epochs=10,
+            oracle_exit_indexes=set(),
+        )
+        assert result == {'0x1': ether_to_gwei(8), '0x2': ether_to_gwei(18)}
 
     # no partial withdrawals after full withdrawals
     chain_head = create_chain_head(epoch=500)
@@ -837,9 +842,7 @@ async def test_get_withdrawals(data_dir):
     assert result == {}
 
 
-async def test_get_withdrawals_non_compounding_exit_does_not_reduce_partial_capacity(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals_non_compounding_exit_does_not_reduce_partial_capacity(fake_settings):
     # v1 is 0x01 and never contributes to partial_capacity, so its full exit must not
     # decrement it either; only v2/v3 (0x02) capacity should be tracked and consumed
     chain_head = create_chain_head(epoch=500)
@@ -889,9 +892,7 @@ async def test_get_withdrawals_non_compounding_exit_does_not_reduce_partial_capa
     assert result == expected
 
 
-async def test_get_withdrawals_excludes_consolidation_sources(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals_excludes_consolidation_sources(fake_settings):
     # v1 is the source of a still-pending consolidation: it is the cheapest to exit
     # (40 ETH) and, being 0x02 compounding, would also inflate partial_capacity. It
     # must be excluded from both selection paths entirely -- neither fully exited nor
@@ -928,9 +929,7 @@ async def test_get_withdrawals_excludes_consolidation_sources(data_dir):
     assert result == expected
 
 
-async def test_get_withdrawals_excludes_oracle_exiting_validators_from_partials(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals_excludes_oracle_exiting_validators_from_partials(fake_settings):
     # v1 is oracle-exiting but still ACTIVE_ONGOING on the CL and has the largest
     # balance, so it would be picked first by balance-descending sort. It must be
     # excluded from partial selection entirely, leaving v2 to cover the request.
@@ -965,9 +964,7 @@ async def test_get_withdrawals_excludes_oracle_exiting_validators_from_partials(
     assert result == expected
 
 
-async def test_get_withdrawals_excludes_oracle_exiting_from_partial_capacity(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals_excludes_oracle_exiting_from_partial_capacity(fake_settings):
     # v1 is still ACTIVE_ONGOING on the CL but already oracle-exiting, so it must not
     # inflate partial_capacity or receive a partial withdrawal; only v2 gets exited.
     chain_head = create_chain_head(epoch=500)
@@ -1001,9 +998,9 @@ async def test_get_withdrawals_excludes_oracle_exiting_from_partial_capacity(dat
     assert result == expected
 
 
-async def test_get_withdrawals_boundary_activation_epoch_prefers_partial_over_full_exit(data_dir):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-
+async def test_get_withdrawals_boundary_activation_epoch_prefers_partial_over_full_exit(
+    fake_settings,
+):
     # activation epoch exactly at the SHARD_COMMITTEE_PERIOD boundary is CL-eligible for
     # a partial withdrawal, so it must not be routed into the full-exit branch
     chain_head = create_chain_head(epoch=500)
@@ -1029,7 +1026,7 @@ async def test_get_withdrawals_boundary_activation_epoch_prefers_partial_over_fu
     assert result == expected
 
 
-def test_is_partial_withdrawable_validator():
+def test_is_partial_withdrawable_validator(fake_settings):
     epoch = 500
 
     validator = create_consensus_validator(
@@ -1071,7 +1068,7 @@ def test_is_partial_withdrawable_validator():
     assert result is True
 
 
-async def test_is_pending_partial_withdrawals_queue_full():
+async def test_is_pending_partial_withdrawals_queue_full(fake_settings):
     limit = 100
     chain_head = create_chain_head(epoch=500)
 
@@ -1340,8 +1337,7 @@ async def test_fetch_oracle_exiting_validators():
     assert result == []
 
 
-async def test_is_withdrawal_interval_passed_not_reached(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_is_withdrawal_interval_passed_not_reached(fake_settings, reset_app_state):
     blocks_interval = WITHDRAWALS_INTERVAL // settings.network_config.SECONDS_PER_BLOCK
     chain_head = create_chain_head(block_number=100_000, epoch=500)
 
@@ -1356,8 +1352,7 @@ async def test_is_withdrawal_interval_passed_not_reached(data_dir, reset_app_sta
     assert result is False
 
 
-async def test_is_withdrawal_interval_passed_reached(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_is_withdrawal_interval_passed_reached(fake_settings, reset_app_state):
     blocks_interval = WITHDRAWALS_INTERVAL // settings.network_config.SECONDS_PER_BLOCK
     chain_head = create_chain_head(block_number=100_000, epoch=500)
 
@@ -1372,8 +1367,7 @@ async def test_is_withdrawal_interval_passed_reached(data_dir, reset_app_state):
     assert result is True
 
 
-async def test_is_withdrawal_interval_passed_backfill_no_events(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_is_withdrawal_interval_passed_backfill_no_events(fake_settings, reset_app_state):
     blocks_interval = WITHDRAWALS_INTERVAL // settings.network_config.SECONDS_PER_BLOCK
     chain_head = create_chain_head(block_number=100_000, epoch=500)
     from_block = BlockNumber(chain_head.block_number - blocks_interval)
@@ -1392,8 +1386,7 @@ async def test_is_withdrawal_interval_passed_backfill_no_events(data_dir, reset_
     assert app_state.partial_withdrawal_block == from_block
 
 
-async def test_is_withdrawal_interval_passed_backfill_from_event(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_is_withdrawal_interval_passed_backfill_from_event(fake_settings, reset_app_state):
     blocks_interval = WITHDRAWALS_INTERVAL // settings.network_config.SECONDS_PER_BLOCK
     chain_head = create_chain_head(block_number=100_000, epoch=500)
     backfilled_block = BlockNumber(chain_head.block_number - blocks_interval + 1500)
@@ -1415,8 +1408,7 @@ async def test_is_withdrawal_interval_passed_backfill_from_event(data_dir, reset
     assert result is False
 
 
-async def test_is_withdrawal_interval_passed_at_exact_boundary(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_is_withdrawal_interval_passed_at_exact_boundary(fake_settings, reset_app_state):
     blocks_interval = WITHDRAWALS_INTERVAL // settings.network_config.SECONDS_PER_BLOCK
     chain_head = create_chain_head(block_number=100_000, epoch=500)
 
@@ -1525,25 +1517,70 @@ async def test_is_withdrawal_interval_passed_at_exact_boundary(data_dir, reset_a
     ids=['partials-only', 'single-topup', 'two-validator-topup', 'gate-never-fires'],
 )
 async def test_get_withdrawals_partial_topup_called_at_most_once(
-    data_dir, queued_assets, consensus_validators
+    fake_settings, queued_assets, consensus_validators
 ):
     """`_get_partial_withdrawals` runs at most once per `_get_withdrawals` call, and a
     mid-loop call always fully saturates `queued_assets` since `partial_capacity` only
     ever underestimates real capacity at that point.
     """
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-    settings.disable_full_withdrawals = False
-    chain_head = create_chain_head(epoch=500)
+    with patch_settings('disable_full_withdrawals', False):
+        chain_head = create_chain_head(epoch=500)
 
-    calls: list[tuple[dict, dict]] = []
+        calls: list[tuple[dict, dict]] = []
 
-    def _spy(**kwargs):
-        result = _get_partial_withdrawals(**kwargs)
-        calls.append((kwargs, result))
-        return result
+        def _spy(**kwargs):
+            result = _get_partial_withdrawals(**kwargs)
+            calls.append((kwargs, result))
+            return result
 
-    with mock.patch('src.withdrawals.tasks._get_partial_withdrawals', side_effect=_spy):
-        await _get_withdrawals(
+        with mock.patch('src.withdrawals.tasks._get_partial_withdrawals', side_effect=_spy):
+            await _get_withdrawals(
+                chain_head=chain_head,
+                buffer=Gwei(0),
+                queued_assets=queued_assets,
+                consensus_validators=consensus_validators,
+                pending_partial_withdrawals=[],
+                validator_min_active_epochs=10,
+                oracle_exit_indexes=set(),
+            )
+
+        assert len(calls) <= 1
+        if calls:
+            call_kwargs, call_result = calls[0]
+            requested = call_kwargs['queued_assets']
+            covered = sum(call_result.values())
+            assert requested == 0 or covered == requested
+
+
+async def test_get_withdrawals_pending_deposit_asymmetry(fake_settings):
+    """`_filter_exitable_validators`'s sort key credits pending deposits, but
+    `_get_withdrawals`'s `queued_assets` subtraction only ever uses real CL balance --
+    deposits are never credited even once landed. Validators are 0x01 so
+    `partial_capacity` is not a factor.
+    """
+    with patch_settings('disable_full_withdrawals', False):
+        chain_head = create_chain_head(epoch=500)
+        queued_assets = ether_to_gwei(12)
+        consensus_validators = [
+            create_consensus_validator(
+                public_key='0x1',
+                index=1,
+                balance=ether_to_gwei(10),
+                status=ValidatorStatus.ACTIVE_ONGOING,
+                activation_epoch=90,
+                is_compounding=False,
+                pending_balance=ether_to_gwei(50),
+            ),
+            create_consensus_validator(
+                public_key='0x2',
+                index=2,
+                balance=ether_to_gwei(70),
+                status=ValidatorStatus.ACTIVE_ONGOING,
+                activation_epoch=85,
+                is_compounding=False,
+            ),
+        ]
+        result = await _get_withdrawals(
             chain_head=chain_head,
             buffer=Gwei(0),
             queued_assets=queued_assets,
@@ -1552,62 +1589,14 @@ async def test_get_withdrawals_partial_topup_called_at_most_once(
             validator_min_active_epochs=10,
             oracle_exit_indexes=set(),
         )
-
-    assert len(calls) <= 1
-    if calls:
-        call_kwargs, call_result = calls[0]
-        requested = call_kwargs['queued_assets']
-        covered = sum(call_result.values())
-        assert requested == 0 or covered == requested
+        # '0x1' (10+50 effective) exits first but only 10 ETH counts against queued_assets,
+        # so '0x2' exits too
+        expected = {'0x1': ether_to_gwei(0), '0x2': ether_to_gwei(0)}
+        assert result == expected
 
 
-async def test_get_withdrawals_pending_deposit_asymmetry(data_dir):
-    """`_filter_exitable_validators`'s sort key credits pending deposits, but
-    `_get_withdrawals`'s `queued_assets` subtraction only ever uses real CL balance --
-    deposits are never credited even once landed. Validators are 0x01 so
-    `partial_capacity` is not a factor.
-    """
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
-    settings.disable_full_withdrawals = False
-    chain_head = create_chain_head(epoch=500)
-    queued_assets = ether_to_gwei(12)
-    consensus_validators = [
-        create_consensus_validator(
-            public_key='0x1',
-            index=1,
-            balance=ether_to_gwei(10),
-            status=ValidatorStatus.ACTIVE_ONGOING,
-            activation_epoch=90,
-            is_compounding=False,
-            pending_balance=ether_to_gwei(50),
-        ),
-        create_consensus_validator(
-            public_key='0x2',
-            index=2,
-            balance=ether_to_gwei(70),
-            status=ValidatorStatus.ACTIVE_ONGOING,
-            activation_epoch=85,
-            is_compounding=False,
-        ),
-    ]
-    result = await _get_withdrawals(
-        chain_head=chain_head,
-        buffer=Gwei(0),
-        queued_assets=queued_assets,
-        consensus_validators=consensus_validators,
-        pending_partial_withdrawals=[],
-        validator_min_active_epochs=10,
-        oracle_exit_indexes=set(),
-    )
-    # '0x1' (10+50 effective) exits first but only 10 ETH counts against queued_assets,
-    # so '0x2' exits too
-    expected = {'0x1': ether_to_gwei(0), '0x2': ether_to_gwei(0)}
-    assert result == expected
-
-
-async def test_get_withdrawals_buffer_does_not_trigger_full_exit(data_dir):
+async def test_get_withdrawals_buffer_does_not_trigger_full_exit(fake_settings):
     """The buffer must not turn a partial-only withdrawal into a full exit."""
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
     chain_head = create_chain_head(epoch=500)
     consensus_validators = [
         create_consensus_validator(
@@ -1630,9 +1619,8 @@ async def test_get_withdrawals_buffer_does_not_trigger_full_exit(data_dir):
     assert result == expected
 
 
-async def test_get_withdrawals_full_exit_covers_shortfall_skips_buffered_partial(data_dir):
+async def test_get_withdrawals_full_exit_covers_shortfall_skips_buffered_partial(fake_settings):
     """No buffer-only partials after a full exit that covers the shortfall."""
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
     chain_head = create_chain_head(epoch=500)
     consensus_validators = [
         create_consensus_validator(
@@ -1664,9 +1652,8 @@ async def test_get_withdrawals_full_exit_covers_shortfall_skips_buffered_partial
     assert result == expected
 
 
-async def test_get_withdrawals_full_exit_shortfall_tail_still_gets_buffer(data_dir):
+async def test_get_withdrawals_full_exit_shortfall_tail_still_gets_buffer(fake_settings):
     """The shortfall left after a full exit is still requested with the buffer."""
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
     chain_head = create_chain_head(epoch=500)
     consensus_validators = [
         create_consensus_validator(
@@ -1699,8 +1686,9 @@ async def test_get_withdrawals_full_exit_shortfall_tail_still_gets_buffer(data_d
 
 
 # pylint: disable-next=too-many-locals
-async def test_process_submits_shortfall_plus_buffer(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_process_submits_shortfall_plus_buffer(
+    fake_settings, reset_app_state, _no_payload_expected_withdrawals
+):
     chain_head = create_chain_head(epoch=500)
     protocol_config = mock.MagicMock(validator_min_active_epochs=10)
     # a single compounding validator with plenty of partial-withdrawal capacity
@@ -1716,6 +1704,7 @@ async def test_process_submits_shortfall_plus_buffer(data_dir, reset_app_state):
     pending_partials_count = 0
     exit_queue = ExitQueueAssets(missing=missing, total=total)
     expected_withdrawals = {'0x1': Gwei(missing + max(total // 1000, 10_000))}
+    _no_payload_expected_withdrawals.return_value = mock.sentinel.payload_expected_withdrawals
 
     with (
         mock.patch('src.withdrawals.tasks.get_chain_latest_head', return_value=chain_head),
@@ -1728,7 +1717,9 @@ async def test_process_submits_shortfall_plus_buffer(data_dir, reset_app_state):
         mock.patch('src.withdrawals.tasks._fetch_oracle_exiting_validators', return_value=[]),
         mock.patch('src.withdrawals.tasks.get_pending_partial_withdrawals', return_value=[]),
         mock.patch('src.withdrawals.tasks.get_redemption_assets', return_value=Wei(0)),
-        mock.patch('src.withdrawals.tasks.get_queued_assets', return_value=exit_queue),
+        mock.patch(
+            'src.withdrawals.tasks.get_queued_assets', return_value=exit_queue
+        ) as mocked_queued_assets,
         mock.patch(
             'src.withdrawals.tasks.get_withdrawals_count', return_value=pending_partials_count
         ),
@@ -1745,13 +1736,17 @@ async def test_process_submits_shortfall_plus_buffer(data_dir, reset_app_state):
         subtask = ValidatorWithdrawalSubtask(relayer=None)
         await subtask.process()
 
+    _no_payload_expected_withdrawals.assert_awaited_once_with(chain_head)
+    assert (
+        mocked_queued_assets.call_args.kwargs['payload_expected_withdrawals']
+        is mock.sentinel.payload_expected_withdrawals
+    )
     mocked_submit.assert_called_once()
     assert mocked_submit.call_args.kwargs['withdrawals'] == expected_withdrawals
 
 
-async def test_process_submits_tiny_shortfall_at_default_threshold(data_dir, reset_app_state):
+async def test_process_submits_tiny_shortfall_at_default_threshold(fake_settings, reset_app_state):
     """A tiny shortfall gets padded with the default floor buffer and is still submitted."""
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
     chain_head = create_chain_head(epoch=500)
     protocol_config = mock.MagicMock(validator_min_active_epochs=10)
     validator = create_consensus_validator(
@@ -1794,8 +1789,9 @@ async def test_process_submits_tiny_shortfall_at_default_threshold(data_dir, res
     assert mocked_submit.call_args.kwargs['withdrawals'] == {'0x1': Gwei(10_010)}
 
 
-async def test_process_skips_shortfall_below_missing_assets_threshold(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_process_skips_shortfall_below_missing_assets_threshold(
+    fake_settings, reset_app_state
+):
     chain_head = create_chain_head(epoch=500)
     protocol_config = mock.MagicMock(validator_min_active_epochs=10)
     validator = create_consensus_validator(
@@ -1832,8 +1828,9 @@ async def test_process_skips_shortfall_below_missing_assets_threshold(data_dir, 
 
 
 # pylint: disable-next=too-many-locals
-async def test_process_submits_shortfall_at_missing_assets_threshold(data_dir, reset_app_state):
-    settings.set(vault=None, vault_dir=data_dir, network=HOODI)
+async def test_process_submits_shortfall_at_missing_assets_threshold(
+    fake_settings, reset_app_state
+):
     chain_head = create_chain_head(epoch=500)
     protocol_config = mock.MagicMock(validator_min_active_epochs=10)
     validator = create_consensus_validator(
@@ -1874,3 +1871,46 @@ async def test_process_submits_shortfall_at_missing_assets_threshold(data_dir, r
         await subtask.process()
 
     mocked_submit.assert_called_once()
+
+
+async def test_process_skips_cycle_when_payload_expected_withdrawals_unavailable(
+    fake_settings, reset_app_state, _no_payload_expected_withdrawals, caplog
+):
+    _no_payload_expected_withdrawals.return_value = None
+    chain_head = create_chain_head(epoch=500)
+
+    with (
+        caplog.at_level(logging.INFO),
+        mock.patch('src.withdrawals.tasks.get_chain_latest_head', return_value=chain_head),
+        mock.patch('src.withdrawals.tasks.get_protocol_config', return_value=mock.MagicMock()),
+        mock.patch.object(
+            WithdrawalIntervalMixin, '_is_withdrawal_interval_passed', return_value=True
+        ),
+        mock.patch(
+            'src.withdrawals.tasks.build_consensus_validators'
+        ) as mocked_build_consensus_validators,
+    ):
+        await ValidatorWithdrawalSubtask(relayer=None).process()
+
+    assert (
+        f'Skipping withdrawals check: block {chain_head.block_number + 1} is not available yet'
+        in caplog.text
+    )
+    mocked_build_consensus_validators.assert_not_called()
+
+
+async def test_process_does_not_fetch_payload_expected_withdrawals_before_interval_passed(
+    fake_settings, reset_app_state, _no_payload_expected_withdrawals
+):
+    with (
+        mock.patch(
+            'src.withdrawals.tasks.get_chain_latest_head', return_value=create_chain_head(epoch=500)
+        ),
+        mock.patch('src.withdrawals.tasks.get_protocol_config', return_value=mock.MagicMock()),
+        mock.patch.object(
+            WithdrawalIntervalMixin, '_is_withdrawal_interval_passed', return_value=False
+        ),
+    ):
+        await ValidatorWithdrawalSubtask(relayer=None).process()
+
+    _no_payload_expected_withdrawals.assert_not_awaited()

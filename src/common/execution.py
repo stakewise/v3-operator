@@ -1,10 +1,15 @@
 import asyncio
 import logging
+import time
 
 from eth_typing import BlockNumber
-from sw_utils import GasManager, InterruptHandler
+from sw_utils import ExecutionBehindConsensusError, GasManager, InterruptHandler
+from sw_utils import (
+    get_payload_expected_withdrawals as sw_get_payload_expected_withdrawals,
+)
+from sw_utils.typings import ChainHead
 from web3 import Web3
-from web3.types import Wei
+from web3.types import Wei, WithdrawalData
 
 from src.common.clients import execution_client
 from src.common.metrics import metrics
@@ -15,6 +20,7 @@ from src.config.settings import settings
 logger = logging.getLogger(__name__)
 
 EXECUTION_ENDPOINT_SYNC_POLL_INTERVAL = 0.1
+PAYLOAD_REVEAL_POLL_INTERVAL = 0.5
 
 
 class WalletTask(BaseTask):
@@ -49,6 +55,32 @@ async def get_wallet_balance() -> Wei:
 async def check_gas_price(high_priority: bool = False) -> bool:
     gas_manager = build_gas_manager()
     return await gas_manager.check_gas_price(high_priority)
+
+
+async def wait_for_payload_expected_withdrawals(
+    chain_head: ChainHead,
+) -> list[WithdrawalData] | None:
+    """
+    Withdrawals deducted from CL balances at `chain_head.slot` that reach the EL
+    only in block `chain_head.block_number + 1`. Always empty before Glamsterdam.
+
+    For the latest head, block N+1 is the payload of the head slot and is revealed
+    later in the same slot, so wait for it for up to one slot. Returns None if it is
+    still missing: the payload was not revealed (or the EL lags), and the same
+    withdrawals reach the EL in a later block.
+    """
+    deadline = time.monotonic() + settings.network_config.SECONDS_PER_BLOCK
+    while True:
+        try:
+            return await sw_get_payload_expected_withdrawals(
+                execution_client=execution_client,
+                chain_head=chain_head,
+                network_config=settings.network_config,
+            )
+        except ExecutionBehindConsensusError:
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(PAYLOAD_REVEAL_POLL_INTERVAL)
 
 
 async def wait_for_execution_endpoints_synced(target_block: BlockNumber) -> None:

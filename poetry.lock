@@ -4316,7 +4316,7 @@ resolved_reference = "682bb34587398e5500fde72709425f57d402399f"
 
 [[package]]
 name = "sw-utils"
-version = "0.16.1"
+version = "0.17.0"
 description = "StakeWise Python utils"
 optional = false
 python-versions = "^3.12"
@@ -4338,8 +4338,8 @@ web3 = "==7.14.1"
 [package.source]
 type = "git"
 url = "https://github.com/stakewise/sw-utils.git"
-reference = "v0.16.1"
-resolved_reference = "2c04a4d1b8e25246db2c2f5166363d32031f8a41"
+reference = "v0.17.0"
+resolved_reference = "411b10a50fcb13c350f40f4429bb60cdf4a89ab2"
 
 [[package]]
 name = "tenacity"
@@ -4855,4 +4855,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.13"
-content-hash = "c52aa9b9a2eaf40a2286cad0af0cd06fc7988407fd9db7b34b596741faa362fd"
+content-hash = "2a126eb352b6ed6f408aefa7749a764782ee06d24359d7b5d069a57c3b2e6a27"
