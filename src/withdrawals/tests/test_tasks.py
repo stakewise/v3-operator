@@ -1877,12 +1877,11 @@ async def test_process_skips_cycle_when_payload_expected_withdrawals_unavailable
     fake_settings, reset_app_state, _no_payload_expected_withdrawals, caplog
 ):
     _no_payload_expected_withdrawals.return_value = None
+    chain_head = create_chain_head(epoch=500)
 
     with (
         caplog.at_level(logging.INFO),
-        mock.patch(
-            'src.withdrawals.tasks.get_chain_latest_head', return_value=create_chain_head(epoch=500)
-        ),
+        mock.patch('src.withdrawals.tasks.get_chain_latest_head', return_value=chain_head),
         mock.patch('src.withdrawals.tasks.get_protocol_config', return_value=mock.MagicMock()),
         mock.patch.object(
             WithdrawalIntervalMixin, '_is_withdrawal_interval_passed', return_value=True
@@ -1893,7 +1892,10 @@ async def test_process_skips_cycle_when_payload_expected_withdrawals_unavailable
     ):
         await ValidatorWithdrawalSubtask(relayer=None).process()
 
-    assert 'Skipping withdrawals check' in caplog.text
+    assert (
+        f'Skipping withdrawals check: block {chain_head.block_number + 1} is not available yet'
+        in caplog.text
+    )
     mocked_build_consensus_validators.assert_not_called()
 
 

@@ -12,7 +12,6 @@ from web3 import Web3
 from web3.types import Wei, WithdrawalData
 
 from src.common.clients import execution_client
-from src.common.consensus import EXECUTION_HEAD_SYNC_POLL_INTERVAL
 from src.common.metrics import metrics
 from src.common.tasks import BaseTask
 from src.common.wallet import wallet
@@ -21,6 +20,7 @@ from src.config.settings import settings
 logger = logging.getLogger(__name__)
 
 EXECUTION_ENDPOINT_SYNC_POLL_INTERVAL = 0.1
+PAYLOAD_REVEAL_POLL_INTERVAL = 0.5
 
 
 class WalletTask(BaseTask):
@@ -80,7 +80,7 @@ async def wait_for_payload_expected_withdrawals(
         except ExecutionBehindConsensusError:
             if time.monotonic() >= deadline:
                 return None
-            await asyncio.sleep(EXECUTION_HEAD_SYNC_POLL_INTERVAL)
+            await asyncio.sleep(PAYLOAD_REVEAL_POLL_INTERVAL)
 
 
 async def wait_for_execution_endpoints_synced(target_block: BlockNumber) -> None:

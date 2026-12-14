@@ -96,10 +96,12 @@ class ValidatorWithdrawalSubtask(WithdrawalIntervalMixin):
         if not await self._is_withdrawal_interval_passed(app_state, chain_head):
             return
 
+        # Block N+1 (the payload of the head slot) is revealed later in the same slot.
         payload_expected_withdrawals = await wait_for_payload_expected_withdrawals(chain_head)
         if payload_expected_withdrawals is None:
             logger.warning(
-                'Skipping withdrawals check: payload of slot %s is not revealed', chain_head.slot
+                'Skipping withdrawals check: block %s is not available yet',
+                chain_head.block_number + 1,
             )
             return
 
