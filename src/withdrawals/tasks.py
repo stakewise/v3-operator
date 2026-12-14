@@ -3,13 +3,7 @@ from collections import defaultdict
 from typing import cast
 
 from eth_typing import HexStr
-from sw_utils import (
-    GNO_NETWORKS,
-    ChainHead,
-    ExecutionBehindConsensusError,
-    ProtocolConfig,
-    ValidatorStatus,
-)
+from sw_utils import GNO_NETWORKS, ChainHead, ProtocolConfig, ValidatorStatus
 from sw_utils.gnosis import convert_to_gno
 from web3 import Web3
 from web3.types import BlockNumber, Gwei, Wei
@@ -18,7 +12,7 @@ from src.common.app_state import AppState
 from src.common.clients import execution_client
 from src.common.consensus import get_chain_latest_head
 from src.common.contracts import VaultContract
-from src.common.execution import get_payload_expected_withdrawals
+from src.common.execution import wait_for_payload_expected_withdrawals
 from src.common.metrics import metrics
 from src.common.protocol_config import get_protocol_config
 from src.common.typings import PendingPartialWithdrawal
@@ -102,11 +96,11 @@ class ValidatorWithdrawalSubtask(WithdrawalIntervalMixin):
         if not await self._is_withdrawal_interval_passed(app_state, chain_head):
             return
 
-        try:
-            payload_expected_withdrawals = await get_payload_expected_withdrawals(chain_head)
-        except ExecutionBehindConsensusError as e:
-            metrics.exception_count.labels(network=settings.network).inc()
-            logger.warning('Skipping withdrawals check: %s', e)
+        payload_expected_withdrawals = await wait_for_payload_expected_withdrawals(chain_head)
+        if payload_expected_withdrawals is None:
+            logger.warning(
+                'Skipping withdrawals check: payload of slot %s is not revealed', chain_head.slot
+            )
             return
 
         vault_public_keys = {val.public_key for val in VaultValidatorCrud().get_vault_validators()}
