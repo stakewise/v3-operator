@@ -10,11 +10,9 @@ from sw_utils.common import urljoin
 from web3 import Web3
 
 from src.config.settings import settings
+from src.validators.builders_onboarding import get_validators_start_index
 from src.validators.exceptions import MissingDepositDataValidatorsException
-from src.validators.execution import (
-    get_validators_from_deposit_data,
-    get_validators_start_index,
-)
+from src.validators.execution import get_validators_from_deposit_data
 from src.validators.signing.common import get_validators_proof
 from src.validators.typings import (
     DepositData,

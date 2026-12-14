@@ -9,7 +9,6 @@ from sw_utils.typings import Bytes32, ProtocolConfig
 from web3 import Web3
 from web3.types import BlockNumber
 
-from src.common.checks import wait_execution_catch_up_consensus
 from src.common.consensus import get_chain_finalized_head
 from src.common.contracts import validators_registry_contract, vault_contract
 from src.common.exceptions import NotEnoughOracleApprovalsError
@@ -18,14 +17,24 @@ from src.common.harvest import get_harvest_params
 from src.common.metrics import metrics
 from src.common.tasks import BaseTask
 from src.common.typings import HarvestParams, OraclesApproval
-from src.common.utils import RateLimiter, get_current_timestamp
+from src.common.utils import RateLimiter, get_current_timestamp, log_verbose
 from src.config.settings import DEPOSIT_AMOUNT, settings
-from src.validators.database import NetworkValidatorCrud
-from src.validators.exceptions import MissingDepositDataValidatorsException
+from src.validators.builders_onboarding import (
+    get_validators_start_index,
+    is_validator_approvals_blocked,
+    resolve_builders_onboarding,
+)
+from src.validators.database import (
+    NetworkValidatorCrud,
+    save_network_validators_with_checkpoint,
+)
+from src.validators.exceptions import (
+    MissingDepositDataValidatorsException,
+    ValidatorIndexUnknownError,
+)
 from src.validators.execution import (
     NetworkValidatorsProcessor,
     get_validators_from_deposit_data,
-    get_validators_start_index,
     get_withdrawable_assets,
 )
 from src.validators.keystores.base import BaseKeystore
@@ -66,12 +75,15 @@ class ValidatorsTask(BaseTask):
 
     async def process_block(self, interrupt_handler: InterruptHandler) -> None:
         chain_state = await get_chain_finalized_head()
-        await wait_execution_catch_up_consensus(
-            chain_state=chain_state, interrupt_handler=interrupt_handler
-        )
 
         # process new network validators
         await self.network_validators_scanner.process_new_events(chain_state.block_number)
+        try:
+            await resolve_builders_onboarding(chain_state)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # Approvals stay blocked until resolved, other work must keep running
+            logger.error('Failed to resolve builders onboarding, validator approvals stay blocked')
+            log_verbose(e)
 
         if self.keystore and self.deposit_data:
             await update_unused_validator_keys_metric(
@@ -88,7 +100,6 @@ class ValidatorsTask(BaseTask):
         )
 
 
-# pylint: disable-next=too-many-locals,too-many-return-statements
 async def process_validators(
     keystore: BaseKeystore | None,
     deposit_data: DepositData | None,
@@ -97,6 +108,23 @@ async def process_validators(
     """
     Calculates vault assets, requests oracles approval, submits registration tx
     """
+    try:
+        return await _process_validators(keystore, deposit_data, relayer_adapter)
+    except ValidatorIndexUnknownError:
+        # The next validator index is unknown, wait for the next cycle
+        logger.warning(
+            'Skipping validators registration: the next validator index is unknown '
+            'until builder deposits are onboarded at the Glamsterdam fork.'
+        )
+        return None
+
+
+# pylint: disable-next=too-many-locals,too-many-return-statements,too-many-branches
+async def _process_validators(
+    keystore: BaseKeystore | None,
+    deposit_data: DepositData | None,
+    relayer_adapter: RelayerAdapter | None = None,
+) -> HexStr | None:
     harvest_params = await get_harvest_params()
     validators_count = await get_validators_count_from_vault_assets(harvest_params)
 
@@ -116,6 +144,10 @@ async def process_validators(
             validators_count,
         )
         return None
+
+    # Cheap check, avoids the keystore and relayer work while the database already says blocked
+    if is_validator_approvals_blocked():
+        raise ValidatorIndexUnknownError()
 
     # get latest config
     protocol_config = await get_protocol_config()
@@ -335,7 +367,8 @@ async def load_genesis_validators() -> None:
     Load consensus network validators from the ipfs dump.
     Used to speed up service startup
     """
-    ipfs_hash = settings.network_config.CHECKPOINTS.GENESIS_VALIDATORS_IPFS_HASH
+    checkpoints = settings.network_config.CHECKPOINTS
+    ipfs_hash = checkpoints.GENESIS_VALIDATORS_IPFS_HASH
     if not (NetworkValidatorCrud().get_last_network_validator() is None and ipfs_hash):
         return
 
@@ -350,7 +383,9 @@ async def load_genesis_validators() -> None:
             )
         )
 
-    NetworkValidatorCrud().save_network_validators(genesis_validators)
+    save_network_validators_with_checkpoint(
+        genesis_validators, checkpoints.GENESIS_VALIDATORS_LAST_BLOCK
+    )
     logger.info('Loaded %d genesis validators', len(genesis_validators))
 
 

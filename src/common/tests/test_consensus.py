@@ -1,0 +1,75 @@
+from unittest import mock
+
+import pytest
+from eth_typing import BlockNumber
+from sw_utils import ExecutionBehindConsensusError
+from sw_utils.typings import ChainHead
+from web3.types import Timestamp
+
+from src.common.consensus import get_chain_finalized_head, wait_for_chain_finalized_head
+from src.config.networks import HOODI, NETWORKS
+
+FORK_EPOCH = 100
+FORK_SLOT = FORK_EPOCH * 32
+MODULE = 'src.common.consensus'
+
+
+@pytest.fixture
+def fork_epoch(monkeypatch, fake_settings) -> None:
+    monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
+
+
+@pytest.mark.usefixtures('fork_epoch')
+class TestGetChainFinalizedHead:
+    async def test_pre_fork_execution_synced(self):
+        chain_head = _chain_head(FORK_SLOT - 1)
+        with (
+            mock.patch(f'{MODULE}.sw_get_chain_finalized_head', return_value=chain_head),
+            mock.patch(f'{MODULE}.execution_client', new=mock.MagicMock()) as execution_client,
+        ):
+            execution_client.eth.get_block_number = mock.AsyncMock(return_value=1000)
+            assert await get_chain_finalized_head() == chain_head
+
+    async def test_pre_fork_execution_behind(self):
+        chain_head = _chain_head(FORK_SLOT - 1)
+        with (
+            mock.patch(f'{MODULE}.sw_get_chain_finalized_head', return_value=chain_head),
+            mock.patch(f'{MODULE}.execution_client', new=mock.MagicMock()) as execution_client,
+        ):
+            execution_client.eth.get_block_number = mock.AsyncMock(return_value=999)
+            with pytest.raises(ExecutionBehindConsensusError):
+                await get_chain_finalized_head()
+
+    async def test_post_fork_skips_block_number_check(self):
+        """Post-fork sw-utils already resolves the block through the execution client."""
+        chain_head = _chain_head(FORK_SLOT)
+        with (
+            mock.patch(f'{MODULE}.sw_get_chain_finalized_head', return_value=chain_head),
+            mock.patch(f'{MODULE}.execution_client', new=mock.MagicMock()) as execution_client,
+        ):
+            execution_client.eth.get_block_number = mock.AsyncMock(return_value=0)
+            assert await get_chain_finalized_head() == chain_head
+            execution_client.eth.get_block_number.assert_not_called()
+
+
+@pytest.mark.usefixtures('fork_epoch')
+async def test_wait_for_chain_finalized_head_retries():
+    chain_head = _chain_head(FORK_SLOT)
+    get_head = mock.AsyncMock(side_effect=[ExecutionBehindConsensusError('behind'), chain_head])
+    with (
+        mock.patch(f'{MODULE}.get_chain_finalized_head', get_head),
+        mock.patch(f'{MODULE}.asyncio.sleep') as sleep_mock,
+    ):
+        assert await wait_for_chain_finalized_head() == chain_head
+
+    assert get_head.call_count == 2
+    sleep_mock.assert_called_once()
+
+
+def _chain_head(slot: int, block_number: int = 1000) -> ChainHead:
+    return ChainHead(
+        epoch=slot // 32,
+        slot=slot,
+        block_number=BlockNumber(block_number),
+        consensus_ts=Timestamp(0),
+    )

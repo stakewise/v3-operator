@@ -21,7 +21,7 @@ from src.validators.exceptions import (
     RegistryRootChangedError,
     ValidatorIndexChangedError,
 )
-from src.validators.execution import get_latest_network_validator_public_keys
+from src.validators.execution import get_latest_deposits
 from src.validators.signing.common import encode_tx_validator
 from src.validators.typings import ApprovalRequest, DepositData, Validator
 
@@ -117,7 +117,7 @@ async def send_approval_request(
         if Web3.to_hex(registry_root) != payload['validators_root']:
             raise RegistryRootChangedError from e
 
-        latest_public_keys = await get_latest_network_validator_public_keys()
+        latest_public_keys, _ = await get_latest_deposits()
         validator_index = NetworkValidatorCrud().get_next_validator_index(list(latest_public_keys))
         if validator_index != payload['validator_index']:
             raise ValidatorIndexChangedError from e

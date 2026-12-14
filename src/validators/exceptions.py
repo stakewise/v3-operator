@@ -15,4 +15,8 @@ class ValidatorIndexChangedError(ValueError):
         super().__init__(VALIDATOR_INDEX_CHANGED)
 
 
+class ValidatorIndexUnknownError(Exception):
+    """Validator approvals are blocked until the builders onboarding at the fork is resolved."""
+
+
 class MissingDepositDataValidatorsException(Exception): ...

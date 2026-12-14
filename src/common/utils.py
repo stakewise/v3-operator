@@ -15,6 +15,7 @@ from web3 import Web3
 from web3.exceptions import Web3Exception
 from web3.types import Timestamp
 
+from src.common.clients import execution_client
 from src.common.consensus import get_chain_finalized_head
 from src.common.exceptions import (
     InvalidOraclesRequestError,
@@ -72,6 +73,17 @@ async def is_block_finalized(block_number: BlockNumber) -> bool:
 
 def get_current_timestamp() -> Timestamp:
     return Timestamp(int(datetime.now(timezone.utc).timestamp()))
+
+
+async def calc_slot_by_block_number(block_number: BlockNumber) -> int:
+    execution_block = await execution_client.eth.get_block(block_number)
+    return calc_slot_by_block_timestamp(execution_block['timestamp'])
+
+
+def calc_slot_by_block_timestamp(ts: Timestamp) -> int:
+    return int(
+        (ts - settings.network_config.GENESIS_TIMESTAMP) / settings.network_config.SECONDS_PER_SLOT
+    )
 
 
 def process_oracles_approvals(
