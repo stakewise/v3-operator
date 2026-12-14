@@ -4,8 +4,7 @@ from unittest import mock
 
 import pytest
 from eth_typing import HexStr
-from prometheus_client import REGISTRY
-from sw_utils import ExecutionBehindConsensusError, ValidatorStatus
+from sw_utils import ValidatorStatus
 from web3.types import BlockNumber, Gwei, Wei
 
 from src.common.app_state import AppState
@@ -41,7 +40,7 @@ def reset_app_state():
 @pytest.fixture(autouse=True)
 def _no_payload_expected_withdrawals() -> Generator[mock.AsyncMock, None, None]:
     with mock.patch(
-        'src.withdrawals.tasks.get_payload_expected_withdrawals', return_value=[]
+        'src.withdrawals.tasks.wait_for_payload_expected_withdrawals', return_value=[]
     ) as mocked_payload_expected_withdrawals:
         yield mocked_payload_expected_withdrawals
 
@@ -1877,16 +1876,12 @@ async def test_process_submits_shortfall_at_missing_assets_threshold(
 async def test_process_skips_cycle_when_payload_expected_withdrawals_unavailable(
     fake_settings, reset_app_state, _no_payload_expected_withdrawals, caplog
 ):
-    _no_payload_expected_withdrawals.side_effect = ExecutionBehindConsensusError(
-        'block is not available'
-    )
-    exception_count = _exception_count()
+    _no_payload_expected_withdrawals.return_value = None
+    chain_head = create_chain_head(epoch=500)
 
     with (
         caplog.at_level(logging.INFO),
-        mock.patch(
-            'src.withdrawals.tasks.get_chain_latest_head', return_value=create_chain_head(epoch=500)
-        ),
+        mock.patch('src.withdrawals.tasks.get_chain_latest_head', return_value=chain_head),
         mock.patch('src.withdrawals.tasks.get_protocol_config', return_value=mock.MagicMock()),
         mock.patch.object(
             WithdrawalIntervalMixin, '_is_withdrawal_interval_passed', return_value=True
@@ -1897,8 +1892,10 @@ async def test_process_skips_cycle_when_payload_expected_withdrawals_unavailable
     ):
         await ValidatorWithdrawalSubtask(relayer=None).process()
 
-    assert 'Skipping withdrawals check' in caplog.text
-    assert _exception_count() == exception_count + 1
+    assert (
+        f'Skipping withdrawals check: block {chain_head.block_number + 1} is not available yet'
+        in caplog.text
+    )
     mocked_build_consensus_validators.assert_not_called()
 
 
@@ -1917,10 +1914,3 @@ async def test_process_does_not_fetch_payload_expected_withdrawals_before_interv
         await ValidatorWithdrawalSubtask(relayer=None).process()
 
     _no_payload_expected_withdrawals.assert_not_awaited()
-
-
-def _exception_count() -> float:
-    value = REGISTRY.get_sample_value(
-        f'{settings.metrics_prefix}_exception_count_total', {'network': settings.network}
-    )
-    return value or 0.0

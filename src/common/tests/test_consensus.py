@@ -12,7 +12,6 @@ from src.common.consensus import (
     get_chain_epoch_head,
     get_chain_finalized_head,
     get_chain_latest_head,
-    retry_within_slot,
     wait_for_chain_finalized_head,
 )
 from src.common.tests.factories import create_chain_head
@@ -181,7 +180,7 @@ class TestGetChainEpochHead:
         assert await get_chain_epoch_head(123) == post_fork_head
 
 
-@pytest.mark.usefixtures('mocked_execution_block_number', 'mocked_sleep')
+@pytest.mark.usefixtures('fake_settings', 'mocked_execution_block_number', 'mocked_sleep')
 class TestGetChainLatestHead:
     async def test_retries_until_execution_has_the_block(
         self,
@@ -198,69 +197,53 @@ class TestGetChainLatestHead:
         assert mocked_sw_latest_head.await_count == 3
         assert mocked_sleep.await_args_list == [mock.call(EXECUTION_HEAD_SYNC_POLL_INTERVAL)] * 2
 
+    async def test_returns_head_without_sleeping(
+        self,
+        post_fork_head: ChainHead,
+        mocked_sw_latest_head: mock.AsyncMock,
+        mocked_sleep: mock.AsyncMock,
+    ):
+        mocked_sw_latest_head.return_value = post_fork_head
 
-@pytest.mark.usefixtures('fake_settings', 'mocked_sleep')
-class TestRetryWithinSlot:
-    async def test_returns_result_without_sleeping(self, mocked_sleep: mock.AsyncMock):
-        fetch = mock.AsyncMock(return_value=mock.sentinel.result)
+        assert await get_chain_latest_head() == post_fork_head
 
-        assert await retry_within_slot(fetch)() == mock.sentinel.result
-
-        fetch.assert_awaited_once_with()
+        mocked_sw_latest_head.assert_awaited_once()
         mocked_sleep.assert_not_awaited()
 
-    async def test_forwards_args_and_kwargs(self):
-        fetch = mock.AsyncMock(return_value=mock.sentinel.result)
-
-        assert await retry_within_slot(fetch)(1, 'a', key=mock.sentinel.value) == (
-            mock.sentinel.result
-        )
-
-        fetch.assert_awaited_once_with(1, 'a', key=mock.sentinel.value)
-
-    async def test_retries_until_fetch_succeeds(self, mocked_sleep: mock.AsyncMock):
-        fetch = mock.AsyncMock(
-            side_effect=[
-                ExecutionBehindConsensusError('block is not available'),
-                ExecutionBehindConsensusError('block is not available'),
-                mock.sentinel.result,
-            ]
-        )
-
-        assert await retry_within_slot(fetch)() == mock.sentinel.result
-
-        assert fetch.await_count == 3
-        assert mocked_sleep.await_args_list == [mock.call(EXECUTION_HEAD_SYNC_POLL_INTERVAL)] * 2
-
-    async def test_raises_when_deadline_already_passed(self, mocked_sleep: mock.AsyncMock):
-        fetch = mock.AsyncMock(side_effect=ExecutionBehindConsensusError('block is not available'))
+    @pytest.mark.parametrize(
+        ('readings', 'fetches', 'sleeps'),
+        [
+            ([0, 1000], 1, 0),
+            ([0, 1, 2, 1000], 3, 2),
+        ],
+    )
+    async def test_raises_at_deadline(
+        self,
+        readings: list[float],
+        fetches: int,
+        sleeps: int,
+        pre_fork_head: ChainHead,
+        mocked_sw_latest_head: mock.AsyncMock,
+        mocked_sleep: mock.AsyncMock,
+    ):
+        mocked_sw_latest_head.return_value = pre_fork_head
 
         with (
-            _mocked_monotonic([0, 1000]),
-            pytest.raises(ExecutionBehindConsensusError, match='block is not available'),
+            _mocked_monotonic(readings),
+            pytest.raises(ExecutionBehindConsensusError, match='execution block 98'),
         ):
-            await retry_within_slot(fetch)()
+            await get_chain_latest_head()
 
-        assert fetch.await_count == 1
-        mocked_sleep.assert_not_awaited()
+        assert mocked_sw_latest_head.await_count == fetches
+        assert mocked_sleep.await_count == sleeps
 
-    async def test_retries_then_raises_at_deadline(self, mocked_sleep: mock.AsyncMock):
-        fetch = mock.AsyncMock(side_effect=ExecutionBehindConsensusError('block is not available'))
-
-        with (
-            _mocked_monotonic([0, 1, 2, 1000]),
-            pytest.raises(ExecutionBehindConsensusError, match='block is not available'),
-        ):
-            await retry_within_slot(fetch)()
-
-        assert fetch.await_count == 3
-        assert mocked_sleep.await_count == 2
-
-    async def test_propagates_other_errors(self, mocked_sleep: mock.AsyncMock):
-        fetch = mock.AsyncMock(side_effect=ValueError('boom'))
+    async def test_propagates_other_errors(
+        self, mocked_sw_latest_head: mock.AsyncMock, mocked_sleep: mock.AsyncMock
+    ):
+        mocked_sw_latest_head.side_effect = ValueError('boom')
 
         with pytest.raises(ValueError, match='boom'):
-            await retry_within_slot(fetch)()
+            await get_chain_latest_head()
 
         mocked_sleep.assert_not_awaited()
 
