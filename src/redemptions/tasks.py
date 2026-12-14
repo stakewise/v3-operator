@@ -85,11 +85,10 @@ async def aggregate_redemption_assets_by_vaults(
     total_redemption_shares = os_token_converter.to_shares(total_redemption_assets)
 
     positions = await fetch_positions_with_processed_shares(nonce=nonce, block_number=block_number)
-    live_shares = [ls async for ls in iter_live_shares(positions, block_number)]
-    positions = await assign_shares_to_redeem(
+    positions = await assign_shares_to_redeem_at_block(
         positions,
         total_redemption_shares=total_redemption_shares,
-        live_shares=live_shares,
+        block_number=block_number,
     )
 
     # Aggregate shares_to_redeem by vault
@@ -104,6 +103,30 @@ async def aggregate_redemption_assets_by_vaults(
         vault: os_token_converter.to_assets(shares)
         for vault, shares in vault_to_shares_to_redeem.items()
     }
+
+
+async def assign_shares_to_redeem_at_block(
+    positions: list[OsTokenPosition],
+    total_redemption_shares: Wei,
+    block_number: BlockNumber,
+) -> list[OsTokenPosition]:
+    """Assign shares to redeem, capping each position by the owner's live osToken
+    position at ``block_number``. Used by both the operator and the redeemer bot;
+    the callers pass different budgets."""
+    if total_redemption_shares <= 0:
+        return []
+
+    # Fully processed positions never get shares, so skip their live-shares lookup.
+    unprocessed_positions = [position for position in positions if position.unprocessed_shares > 1]
+    if not unprocessed_positions:
+        return []
+
+    live_shares = [ls async for ls in iter_live_shares(unprocessed_positions, block_number)]
+    return _assign_shares_to_redeem(
+        unprocessed_positions,
+        total_redemption_shares=total_redemption_shares,
+        live_shares=live_shares,
+    )
 
 
 async def get_vault_os_token_position(
@@ -129,21 +152,22 @@ async def get_vault_os_token_position(
     )
 
 
-async def assign_shares_to_redeem(
+def _assign_shares_to_redeem(
     positions: list[OsTokenPosition],
     total_redemption_shares: Wei,
-    live_shares: list[Wei] | None = None,
+    live_shares: list[Wei],
 ) -> list[OsTokenPosition]:
     """
     Iterate pre-enriched positions (processed_shares already set from on-chain) and set
     shares_to_redeem on each, stopping once the budget is exhausted.
+    ``live_shares`` is aligned index-wise with ``positions``.
 
     Rules:
-    - Fully processed positions (unprocessed_shares <= 1) are skipped.
-    - Each position's shares_to_redeem is set to min(unprocessed_shares, remaining_budget).
+    - Each position's unprocessed_shares is capped by the owner's live osToken position
+      (vault.osTokenPositions(owner)).
+    - Positions with capped unprocessed shares <= 1 are skipped (1 wei rounding tolerance).
+    - Each position's shares_to_redeem is set to min(capped unprocessed shares, remaining_budget).
     - Iteration stops as soon as the cumulative shares_to_redeem reaches total_redemption_shares.
-    - If live_shares is given (aligned index-wise with positions), it further caps
-      unprocessed_shares by the owner's live osToken position (vault.osTokenPositions(owner)).
     """
     if total_redemption_shares <= 0:
         return []
@@ -152,9 +176,7 @@ async def assign_shares_to_redeem(
     remaining_shares = total_redemption_shares
 
     for index, position in enumerate(positions):
-        unprocessed_shares = position.unprocessed_shares
-        if live_shares is not None:
-            unprocessed_shares = Wei(min(unprocessed_shares, live_shares[index]))
+        unprocessed_shares = Wei(min(position.unprocessed_shares, live_shares[index]))
         # Skip fully processed (or dead) positions; tolerate 1 wei rounding error.
         if unprocessed_shares <= 1:
             continue
