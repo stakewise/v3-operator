@@ -7,14 +7,16 @@ from sw_utils.typings import ChainHead
 
 from src.common.clients import consensus_client, execution_client
 from src.common.consensus import (
-    EXECUTION_HEAD_SYNC_POLL_INTERVAL,
+    EXECUTION_BEHIND_POLL_INTERVAL,
     _check_execution_has_block,
     get_chain_epoch_head,
     get_chain_finalized_head,
     get_chain_latest_head,
+    retry_while_execution_behind,
     wait_for_chain_finalized_head,
 )
 from src.common.tests.factories import create_chain_head
+from src.common.tests.utils import mocked_monotonic
 from src.config.settings import settings
 
 EXECUTION_BEHIND_MESSAGE = (
@@ -41,12 +43,6 @@ def mocked_execution_block_number() -> Generator[mock.AsyncMock, None, None]:
         mock.Mock(eth=mock.Mock(get_block_number=get_block_number)),
     ):
         yield get_block_number
-
-
-@pytest.fixture
-def mocked_sleep() -> Generator[mock.AsyncMock, None, None]:
-    with mock.patch('src.common.consensus.asyncio.sleep', new_callable=mock.AsyncMock) as sleep:
-        yield sleep
 
 
 @pytest.fixture
@@ -195,7 +191,7 @@ class TestGetChainLatestHead:
         assert await get_chain_latest_head() == pre_fork_head
 
         assert mocked_sw_latest_head.await_count == 3
-        assert mocked_sleep.await_args_list == [mock.call(EXECUTION_HEAD_SYNC_POLL_INTERVAL)] * 2
+        assert mocked_sleep.await_args_list == [mock.call(EXECUTION_BEHIND_POLL_INTERVAL)] * 2
 
     async def test_returns_head_without_sleeping(
         self,
@@ -229,7 +225,7 @@ class TestGetChainLatestHead:
         mocked_sw_latest_head.return_value = pre_fork_head
 
         with (
-            _mocked_monotonic(readings),
+            mocked_monotonic(readings),
             pytest.raises(ExecutionBehindConsensusError, match='execution block 98'),
         ):
             await get_chain_latest_head()
@@ -282,7 +278,39 @@ class TestWaitForChainFinalizedHead:
         mocked_sleep.assert_not_awaited()
 
 
-def _mocked_monotonic(readings: list[float]) -> mock._patch:
-    return mock.patch(
-        'src.common.consensus.time', mock.Mock(monotonic=mock.Mock(side_effect=readings))
-    )
+@pytest.mark.usefixtures('fake_settings', 'mocked_sleep')
+class TestRetryWhileExecutionBehind:
+    async def test_returns_result_without_sleeping(self, mocked_sleep: mock.AsyncMock):
+        fetch = mock.AsyncMock(return_value='result')
+
+        with mocked_monotonic([0]):
+            assert await retry_while_execution_behind(fetch) == 'result'
+
+        fetch.assert_awaited_once()
+        mocked_sleep.assert_not_awaited()
+
+    async def test_retries_until_execution_catches_up(self, mocked_sleep: mock.AsyncMock):
+        fetch = mock.AsyncMock(side_effect=[ExecutionBehindConsensusError('behind'), 'result'])
+
+        with mocked_monotonic([0, 1]):
+            assert await retry_while_execution_behind(fetch) == 'result'
+
+        assert fetch.await_count == 2
+        mocked_sleep.assert_awaited_once_with(EXECUTION_BEHIND_POLL_INTERVAL)
+
+    async def test_reraises_at_deadline(self, mocked_sleep: mock.AsyncMock):
+        fetch = mock.AsyncMock(side_effect=ExecutionBehindConsensusError('behind'))
+
+        with mocked_monotonic([0, 1, 1000]), pytest.raises(ExecutionBehindConsensusError):
+            await retry_while_execution_behind(fetch)
+
+        assert fetch.await_count == 2
+        assert mocked_sleep.await_count == 1
+
+    async def test_propagates_other_errors(self, mocked_sleep: mock.AsyncMock):
+        fetch = mock.AsyncMock(side_effect=ValueError('boom'))
+
+        with pytest.raises(ValueError, match='boom'):
+            await retry_while_execution_behind(fetch)
+
+        mocked_sleep.assert_not_awaited()

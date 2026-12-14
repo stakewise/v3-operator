@@ -24,6 +24,7 @@ from src.validators.typings import (
 
 FORK_EPOCH = 10
 FORK_SLOT = FORK_EPOCH * NETWORKS[HOODI].SLOTS_PER_EPOCH
+FORK_BLOCK = BlockNumber(900)
 
 
 def create_consensus_validator(
@@ -128,11 +129,9 @@ async def run_network_validators_processor(
 
 
 @contextmanager
-def patch_deposit_signature(
-    is_valid: bool | Callable[..., bool] = True, target: str = 'src.validators.event_processors'
-) -> Iterator[None]:
+def patch_deposit_signature(is_valid: bool | Callable[..., bool] = True) -> Iterator[None]:
     with mock.patch(
-        f'{target}.is_valid_deposit_data_signature',
+        'src.validators.event_processors.is_valid_deposit_data_signature',
         side_effect=is_valid if callable(is_valid) else lambda *_: is_valid,
     ):
         yield
@@ -144,6 +143,13 @@ def patch_block_slot(slot_by_block: Callable[[int], int]) -> Iterator[mock.Async
         'src.validators.event_processors.calc_slot_by_block_number', side_effect=slot_by_block
     ) as slot_mock:
         yield slot_mock
+
+
+@contextmanager
+def patch_current_slot(slot: int) -> Iterator[None]:
+    """Patches the wall-clock slot used by `is_glamsterdam_reached`."""
+    with mock.patch('src.common.utils.calc_slot_by_block_timestamp', return_value=slot):
+        yield
 
 
 @contextmanager

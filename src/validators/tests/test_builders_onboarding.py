@@ -25,6 +25,7 @@ from src.validators.database import (
 from src.validators.exceptions import ValidatorIndexUnknownError
 from src.validators.tasks import register_new_validators
 from src.validators.tests.factories import (
+    FORK_BLOCK,
     FORK_EPOCH,
     FORK_SLOT,
     create_consensus_validator,
@@ -32,6 +33,7 @@ from src.validators.tests.factories import (
     get_builder_deposit_keys,
     get_public_key,
     patch_block_slot,
+    patch_current_slot,
     patch_deposit_signature,
     patch_tail_events,
     run_network_validators_processor,
@@ -42,7 +44,6 @@ from src.validators.typings import NetworkValidator
 
 CHAIN_HEAD_BLOCK = BlockNumber(1000)
 CHAIN_HEAD_SLOT = FORK_SLOT + 10
-FORK_BLOCK = BlockNumber(900)
 
 pytestmark = pytest.mark.usefixtures('validators_db')
 
@@ -152,11 +153,7 @@ class TestResolveBuildersOnboarding:
                 pending_deposits=pending_deposits,
                 head_validators=[builder_and_validator, regular_validator],
             ) as mocks,
-            patch_deposit_signature(
-                lambda *args: args[2] == bytes.fromhex('22' * 96),
-                target='src.validators.builders_onboarding',
-            ),
-            patch_deposit_signature(),
+            patch_deposit_signature(lambda *args: args[2] != bytes.fromhex('11' * 96)),
             patch_tail_events(deposit_events) as events_mock,
         ):
             await resolve_builders_onboarding(_chain_head())
@@ -194,7 +191,7 @@ class TestResolveBuildersOnboarding:
         assert get_builder_deposit_keys() == [builder_key]
         assert NetworkValidatorCrud().get_next_validator_index([]) == validator_count
         assert _onboarding_checkpoint() is None
-        with _patch_current_slot(FORK_SLOT):
+        with patch_current_slot(FORK_SLOT):
             assert is_validator_approvals_blocked()
 
     async def test_builder_deposit_of_saved_network_validator(self):
@@ -298,17 +295,17 @@ class TestResolveParity:
 @pytest.mark.usefixtures('fork_epoch')
 class TestIsValidatorApprovalsBlocked:
     def test_not_blocked_before_fork(self):
-        with _patch_current_slot(FORK_SLOT - 1):
+        with patch_current_slot(FORK_SLOT - 1):
             assert not is_validator_approvals_blocked()
 
     def test_blocked_by_saved_builder_deposit(self):
         save_builder_deposit(BlockNumber(10))
 
-        with _patch_current_slot(FORK_SLOT - 1):
+        with patch_current_slot(FORK_SLOT - 1):
             assert is_validator_approvals_blocked()
 
     def test_blocked_after_fork_until_resolved(self):
-        with _patch_current_slot(FORK_SLOT):
+        with patch_current_slot(FORK_SLOT):
             assert is_validator_approvals_blocked()
 
             _set_onboarding_checkpoint()
@@ -322,7 +319,7 @@ class TestGetValidatorsStartIndex:
         event = create_deposit_event(withdrawal_credentials_prefix=b'\x01')
 
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            patch_current_slot(FORK_SLOT - 1),
             patch_deposit_signature(),
             patch_tail_events([event]),
         ):
@@ -332,7 +329,7 @@ class TestGetValidatorsStartIndex:
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            patch_current_slot(FORK_SLOT - 1),
             patch_deposit_signature(),
             patch_block_slot(lambda _: FORK_SLOT - 1),
             patch_tail_events([event]),
@@ -342,7 +339,7 @@ class TestGetValidatorsStartIndex:
 
     async def test_raises_while_blocked(self):
         with (
-            _patch_current_slot(FORK_SLOT),
+            patch_current_slot(FORK_SLOT),
             patch_tail_events([]) as events_mock,
             pytest.raises(ValidatorIndexUnknownError),
         ):
@@ -354,7 +351,7 @@ class TestGetValidatorsStartIndex:
         save_builder_deposit(BlockNumber(10))
 
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            patch_current_slot(FORK_SLOT - 1),
             patch_tail_events([]),
             pytest.raises(ValidatorIndexUnknownError),
         ):
@@ -365,7 +362,7 @@ class TestGetValidatorsStartIndex:
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
         with (
-            _patch_current_slot(CHAIN_HEAD_SLOT),
+            patch_current_slot(CHAIN_HEAD_SLOT),
             patch_deposit_signature(),
             patch_block_slot(lambda _: FORK_SLOT + 1),
             patch_tail_events([event]),
@@ -430,7 +427,7 @@ class TestRegistrationGuard:
 
     async def test_unknown_index_in_approval_polling_sends_no_transaction(self, caplog):
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            patch_current_slot(FORK_SLOT - 1),
             mock.patch('src.validators.tasks.get_protocol_config') as tasks_protocol_config_mock,
             mock.patch(
                 'src.validators.oracles.get_protocol_config'
@@ -464,14 +461,6 @@ class TestRegistrationGuard:
         assert result is None
         register_mock.assert_not_called()
         assert len(caplog.records) == 1
-
-
-@contextmanager
-def _patch_current_slot(slot: int) -> Iterator[None]:
-    with mock.patch(
-        'src.validators.builders_onboarding.calc_slot_by_block_timestamp', return_value=slot
-    ):
-        yield
 
 
 def _save_builder_deposits(*public_keys: HexStr) -> None:

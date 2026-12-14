@@ -156,6 +156,14 @@ def round_down(d: int | Decimal, precision: int) -> Decimal:
         return round(d, precision)
 
 
+def is_glamsterdam_reached() -> bool:
+    """Wall-clock check, `False` when the fork is not scheduled."""
+    return (
+        calc_slot_by_block_timestamp(get_current_timestamp())
+        >= settings.network_config.GLAMSTERDAM_SLOT
+    )
+
+
 async def calc_slot_by_block_number(
     block_number: BlockNumber, execution_client: AsyncWeb3 | None = None
 ) -> int:

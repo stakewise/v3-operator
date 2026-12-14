@@ -64,7 +64,7 @@ async def get_queued_assets(
         oracle_exiting_validators=oracle_exiting_validators,
     )
 
-    # fetch payload expected withdrawals
+    # sum payload expected withdrawals of the vault validators
     payload_expected_withdrawals_amount = _sum_payload_expected_withdrawals(
         consensus_validators=consensus_validators,
         payload_expected_withdrawals=payload_expected_withdrawals,
@@ -114,11 +114,11 @@ async def get_queued_assets(
 def calculate_withdrawal_buffer(total_queue_assets: Gwei) -> Gwei:
     """
     Queued assets keep accruing rewards while the withdrawal is pending on the consensus layer
-    (about 27h for a partial withdrawal, up to ~11 days for a full exit), so requesting the
-    exact shortfall leaves a new tiny one after every reward update. 0.1% of the queue covers
-    about 18 days of rewards at 2% APR; the floor covers queues too small for the ratio.
-    The cap keeps the buffer from growing with very large queues, the excess would only be
-    re-staked.
+    (about 27h for a partial withdrawal, longer for a full exit depending on the exit queue),
+    so requesting the exact shortfall leaves a new tiny one after every reward update.
+    0.1% of the queue covers about 18 days of rewards at 2% APR; the floor covers queues
+    too small for the ratio. The cap keeps the buffer from growing with very large queues,
+    the excess would only be re-staked.
     """
     buffer = max(total_queue_assets * WITHDRAWAL_BUFFER_BPS // 10_000, MIN_WITHDRAWAL_BUFFER_GWEI)
     return Gwei(min(buffer, MAX_WITHDRAWAL_BUFFER_GWEI))

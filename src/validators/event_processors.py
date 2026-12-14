@@ -3,15 +3,16 @@ import struct
 from multiprocessing import Pool
 from typing import Set
 
-from eth_typing import BlockNumber, ChecksumAddress, HexStr
+from eth_typing import BlockNumber, BLSPubkey, BLSSignature, ChecksumAddress, HexStr
 from sw_utils import (
     FAR_FUTURE_EPOCH,
     EventProcessor,
     EventScanner,
     is_valid_deposit_data_signature,
 )
+from sw_utils.typings import Bytes32
 from web3 import Web3
-from web3.types import EventData
+from web3.types import EventData, Gwei
 
 from src.common.clients import execution_non_retry_client
 from src.common.contracts import (
@@ -19,7 +20,7 @@ from src.common.contracts import (
     VaultContract,
     validators_registry_contract,
 )
-from src.common.utils import calc_slot_by_block_number
+from src.common.utils import calc_slot_by_block_number, is_glamsterdam_reached
 from src.config.settings import settings
 from src.validators.database import (
     CheckpointCrud,
@@ -162,8 +163,6 @@ async def process_network_validator_events_multiprocessing(
             )
             for event in events
         ]
-        for result in results:
-            result.wait()
         parsed_validators = [result.get() for result in results]
     return await _split_builder_deposits(events, parsed_validators)
 
@@ -199,13 +198,27 @@ def process_network_validator_event(
     withdrawal_creds = event['args']['withdrawal_credentials']
     amount = struct.unpack('<Q', event['args']['amount'])[0]
     signature = event['args']['signature']
-    if is_valid_deposit_data_signature(
-        public_key, withdrawal_creds, signature, amount, fork_version
-    ):
+    if is_valid_deposit_signature(public_key, withdrawal_creds, signature, amount, fork_version):
         return NetworkValidator(
             public_key=Web3.to_hex(public_key), block_number=BlockNumber(event['blockNumber'])
         )
     return None
+
+
+def is_valid_deposit_signature(
+    public_key: bytes,
+    withdrawal_credentials: bytes,
+    signature: bytes,
+    amount: int,
+    fork_version: bytes,
+) -> bool:
+    return is_valid_deposit_data_signature(
+        BLSPubkey(public_key),
+        Bytes32(withdrawal_credentials),
+        BLSSignature(signature),
+        Gwei(amount),
+        fork_version,
+    )
 
 
 async def scan_validators_events(block_number: BlockNumber, is_startup: bool) -> None:
@@ -282,6 +295,9 @@ async def _is_glamsterdam_block(block_number: BlockNumber) -> bool:
     """Whether the execution block is processed by Glamsterdam consensus rules."""
     if settings.network_config.GLAMSTERDAM_EPOCH == FAR_FUTURE_EPOCH:
         # Glamsterdam is not scheduled, skip the execution client call
+        return False
+    if not is_glamsterdam_reached():
+        # The fork has not happened yet, so every existing block is pre-fork
         return False
     return await calc_slot_by_block_number(block_number) >= settings.network_config.GLAMSTERDAM_SLOT
 

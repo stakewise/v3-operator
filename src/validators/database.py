@@ -191,24 +191,34 @@ class CheckpointCrud(_ConnectionCrud):
             )
 
     def get_validators_checkpoint(self) -> BlockNumber | None:
-        checkpoint = self.get_checkpoint(self.CHECKPOINT_VALIDATORS)
-        return BlockNumber(checkpoint) if checkpoint is not None else None
+        return self._get_block_checkpoint(self.CHECKPOINT_VALIDATORS)
 
     def update_validators_checkpoint(self, block_number: BlockNumber) -> None:
         self.update_checkpoint(self.CHECKPOINT_VALIDATORS, block_number)
 
     def get_network_validators_checkpoint(self) -> BlockNumber | None:
-        checkpoint = self.get_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS)
-        return BlockNumber(checkpoint) if checkpoint is not None else None
+        return self._get_block_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS)
 
     def update_network_validators_checkpoint(self, block_number: BlockNumber) -> None:
         self.update_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS, block_number)
+
+    def is_builders_onboarding_resolved(self) -> bool:
+        return self.get_checkpoint(self.CHECKPOINT_BUILDERS_ONBOARDING) is not None
+
+    def mark_builders_onboarding_resolved(self) -> None:
+        self.update_checkpoint(
+            self.CHECKPOINT_BUILDERS_ONBOARDING, settings.network_config.GLAMSTERDAM_EPOCH
+        )
 
     def setup(self) -> None:
         """Creates tables and migrates from old schema if needed."""
         self._migrate()
         with self._connect() as conn:
             self._create_table(conn)
+
+    def _get_block_checkpoint(self, name: str) -> BlockNumber | None:
+        checkpoint = self.get_checkpoint(name)
+        return BlockNumber(checkpoint) if checkpoint is not None else None
 
     def _migrate(self) -> None:
         """Migrates from old (checkpoint_validators, checkpoint_v2_validators) schema."""

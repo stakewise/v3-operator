@@ -14,17 +14,15 @@ so until the fork the next validator index is unknown.
 
 import logging
 
-from eth_typing import BlockNumber, BLSPubkey, BLSSignature, HexStr
+from eth_typing import BlockNumber, HexStr
 from eth_utils import add_0x_prefix
-from sw_utils import is_valid_deposit_data_signature
-from sw_utils.typings import Bytes32, ChainHead
+from sw_utils.typings import ChainHead
 from web3 import Web3
-from web3.types import Gwei
 
 from src.common.clients import consensus_client
 from src.common.consensus import get_chain_epoch_head
 from src.common.contracts import validators_registry_contract
-from src.common.utils import calc_slot_by_block_timestamp, get_current_timestamp
+from src.common.utils import is_glamsterdam_reached
 from src.config.settings import settings
 from src.validators.consensus import fetch_consensus_validators
 from src.validators.database import (
@@ -35,6 +33,7 @@ from src.validators.database import (
 )
 from src.validators.event_processors import (
     get_latest_deposits,
+    is_valid_deposit_signature,
     process_network_validator_event,
 )
 from src.validators.exceptions import ValidatorIndexUnknownError
@@ -53,7 +52,7 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
         return
 
     checkpoint_crud = CheckpointCrud()
-    if checkpoint_crud.get_checkpoint(checkpoint_crud.CHECKPOINT_BUILDERS_ONBOARDING) is not None:
+    if checkpoint_crud.is_builders_onboarding_resolved():
         return
 
     # All deposit events up to the chain head must be in network validators
@@ -72,9 +71,7 @@ async def resolve_builders_onboarding(chain_head: ChainHead) -> None:
         network_validator_crud.save_network_validators(added)
         network_validator_crud.delete_network_validators(removed)
         BuilderDepositCrud(connection).delete_all_builder_deposits()
-        CheckpointCrud(connection).update_checkpoint(
-            CheckpointCrud.CHECKPOINT_BUILDERS_ONBOARDING, network_config.GLAMSTERDAM_EPOCH
-        )
+        CheckpointCrud(connection).mark_builders_onboarding_resolved()
 
     logger.info(
         'Resolved builders onboarding, added %d network validator(s): %s, '
@@ -109,12 +106,10 @@ def is_validator_approvals_blocked() -> bool:
     if BuilderDepositCrud().has_builder_deposits():
         return True
 
-    current_slot = calc_slot_by_block_timestamp(get_current_timestamp())
-    if current_slot < settings.network_config.GLAMSTERDAM_SLOT:
+    if not is_glamsterdam_reached():
         return False
 
-    checkpoint_crud = CheckpointCrud()
-    return checkpoint_crud.get_checkpoint(checkpoint_crud.CHECKPOINT_BUILDERS_ONBOARDING) is None
+    return not CheckpointCrud().is_builders_onboarding_resolved()
 
 
 async def _get_builder_deposit_validators(chain_head: ChainHead) -> list[NetworkValidator]:
@@ -180,11 +175,11 @@ def _get_valid_pending_deposit_public_keys(
         public_key = add_0x_prefix(deposit['pubkey'])
         if public_key not in public_keys or public_key in result:
             continue
-        if is_valid_deposit_data_signature(
-            BLSPubkey(Web3.to_bytes(hexstr=public_key)),
-            Bytes32(Web3.to_bytes(hexstr=deposit['withdrawal_credentials'])),
-            BLSSignature(Web3.to_bytes(hexstr=deposit['signature'])),
-            Gwei(int(deposit['amount'])),
+        if is_valid_deposit_signature(
+            Web3.to_bytes(hexstr=public_key),
+            Web3.to_bytes(hexstr=deposit['withdrawal_credentials']),
+            Web3.to_bytes(hexstr=deposit['signature']),
+            int(deposit['amount']),
             settings.network_config.GENESIS_FORK_VERSION,
         ):
             result.add(public_key)

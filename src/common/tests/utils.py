@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from decimal import Decimal
 from typing import Any, Generator
+from unittest import mock
 from unittest.mock import AsyncMock, patch
 
 from web3 import Web3
@@ -45,3 +46,9 @@ def patch_consensus_client(
     consensus_client = consensus_client or AsyncMock()
     with patch('src.validators.consensus.default_consensus_client', consensus_client):
         yield consensus_client
+
+
+def mocked_monotonic(readings: list[float]) -> mock._patch:
+    return mock.patch(
+        'src.common.consensus.time', mock.Mock(monotonic=mock.Mock(side_effect=readings))
+    )

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-import time
+from functools import partial
 
 from eth_typing import BlockNumber
 from sw_utils import ExecutionBehindConsensusError, GasManager, InterruptHandler
@@ -12,6 +12,7 @@ from web3 import Web3
 from web3.types import Wei, WithdrawalData
 
 from src.common.clients import execution_client
+from src.common.consensus import retry_while_execution_behind
 from src.common.metrics import metrics
 from src.common.tasks import BaseTask
 from src.common.wallet import wallet
@@ -20,7 +21,6 @@ from src.config.settings import settings
 logger = logging.getLogger(__name__)
 
 EXECUTION_ENDPOINT_SYNC_POLL_INTERVAL = 0.1
-PAYLOAD_REVEAL_POLL_INTERVAL = 0.5
 
 
 class WalletTask(BaseTask):
@@ -69,18 +69,17 @@ async def wait_for_payload_expected_withdrawals(
     still missing: the payload was not revealed (or the EL lags), and the same
     withdrawals reach the EL in a later block.
     """
-    deadline = time.monotonic() + settings.network_config.SECONDS_PER_BLOCK
-    while True:
-        try:
-            return await sw_get_payload_expected_withdrawals(
+    try:
+        return await retry_while_execution_behind(
+            partial(
+                sw_get_payload_expected_withdrawals,
                 execution_client=execution_client,
                 chain_head=chain_head,
                 network_config=settings.network_config,
             )
-        except ExecutionBehindConsensusError:
-            if time.monotonic() >= deadline:
-                return None
-            await asyncio.sleep(PAYLOAD_REVEAL_POLL_INTERVAL)
+        )
+    except ExecutionBehindConsensusError:
+        return None
 
 
 async def wait_for_execution_endpoints_synced(target_block: BlockNumber) -> None:

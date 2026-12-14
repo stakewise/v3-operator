@@ -30,6 +30,7 @@ from src.validators.tests.factories import (
     get_builder_deposit_keys,
     get_public_key,
     patch_block_slot,
+    patch_current_slot,
     patch_deposit_signature,
     patch_tail_events,
     run_network_validators_processor,
@@ -245,6 +246,18 @@ class TestIsGlamsterdamBlock:
             assert await _is_glamsterdam_block(BlockNumber(123)) is expected
 
         execution_client.eth.get_block.assert_awaited_once_with(123)
+
+    async def test_before_fork_by_wall_clock_skips_block_fetch(self, fork_epoch):
+        execution_client = mock.MagicMock()
+        execution_client.eth.get_block = mock.AsyncMock()
+
+        with (
+            patch_current_slot(FORK_SLOT - 1),
+            mock.patch('src.common.utils.default_execution_client', execution_client),
+        ):
+            assert await _is_glamsterdam_block(BlockNumber(123)) is False
+
+        execution_client.eth.get_block.assert_not_awaited()
 
 
 class TestNetworkValidatorsProcessor:
