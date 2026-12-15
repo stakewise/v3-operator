@@ -5,7 +5,6 @@ from dataclasses import replace
 from itertools import batched
 from typing import Any, cast
 
-import aioitertools
 from eth_typing import BlockNumber, HexStr
 from web3 import Web3
 from web3.types import Wei
@@ -104,14 +103,12 @@ async def update_processed_shares_cache(block_number: BlockNumber) -> None:
 
     if not await cache.is_valid_on(nonce, block_number):
         positions = await cached_fetch_positions_from_ipfs(nonce=nonce, block_number=block_number)
-        data: dict[HexStr, Wei] = {}
-        async for position, processed_shares in aioitertools.zip(
-            positions, iter_processed_shares(positions, nonce, block_number)
-        ):
-            leaf_hash = Web3.to_hex(position.leaf_hash(nonce - 1))
-            data[leaf_hash] = processed_shares
+        shares = [s async for s in iter_processed_shares(positions, nonce, block_number)]
+        cache.data = {
+            Web3.to_hex(position.leaf_hash(nonce - 1)): processed_shares
+            for position, processed_shares in zip(positions, shares, strict=True)
+        }
         cache.nonce = nonce
-        cache.data = data
     cache.checkpoint_block = block_number
 
 
@@ -121,12 +118,11 @@ async def fetch_positions_with_processed_shares(
 ) -> list[OsTokenPosition]:
     """Fetch positions from IPFS (cached) and enrich each with its processed_shares."""
     positions = await cached_fetch_positions_from_ipfs(nonce=nonce, block_number=block_number)
-    enriched: list[OsTokenPosition] = []
-    async for position, processed_shares in aioitertools.zip(
-        positions, cached_iter_processed_shares(positions, nonce, block_number)
-    ):
-        enriched.append(replace(position, processed_shares=processed_shares))
-    return enriched
+    shares = [s async for s in cached_iter_processed_shares(positions, nonce, block_number)]
+    return [
+        replace(position, processed_shares=processed_shares)
+        for position, processed_shares in zip(positions, shares, strict=True)
+    ]
 
 
 async def cached_iter_processed_shares(
