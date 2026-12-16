@@ -3,7 +3,6 @@ from unittest import mock
 
 import pytest
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.database import (
     BuilderDepositCrud,
@@ -65,5 +64,5 @@ def compounding_creds(fake_settings) -> str:
 @pytest.fixture
 def fork_epoch(fake_settings) -> Iterator[int]:
     """Schedules Glamsterdam at `FORK_EPOCH`."""
-    with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH):
+    with mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', FORK_EPOCH):
         yield FORK_EPOCH

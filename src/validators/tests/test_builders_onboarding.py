@@ -12,7 +12,7 @@ from sw_utils.tests import faker
 from web3.types import Gwei
 
 from src.common.tests.factories import create_chain_head
-from src.config.networks import HOODI, NETWORKS
+from src.config.settings import settings
 from src.validators.builders_onboarding import (
     get_validators_start_index,
     is_validator_approvals_blocked,
@@ -377,7 +377,7 @@ class TestGetValidatorsStartIndex:
 class TestGlamsterdamNotScheduled:
     @pytest.fixture(autouse=True)
     def glamsterdam_not_scheduled(self, fake_settings) -> Iterator[None]:
-        with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH):
+        with mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH):
             yield
 
     def test_not_blocked_without_builder_deposits(self):

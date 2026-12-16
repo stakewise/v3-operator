@@ -12,7 +12,6 @@ from web3.types import Gwei, Wei
 from src.common.tests.factories import create_chain_head
 from src.common.tests.utils import ether_to_gwei, patch_consensus_client
 from src.common.typings import ValidatorType
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import MIN_ACTIVATION_BALANCE_GWEI, settings
 from src.validators.database import CheckpointCrud, VaultValidatorCrud
 from src.validators.exceptions import FundingException
@@ -1174,7 +1173,7 @@ class TestLoadVaultValidators:
 
     async def test_skips_without_ipfs_hash(self, checkpoint_crud, vault_validator_crud):
         with (
-            patch.object(NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', ''),
+            patch.object(settings.network_config.CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', ''),
             patch('src.validators.tasks.fetch_ipfs_dump', AsyncMock()) as fetch_mock,
         ):
             await load_vault_validators()
@@ -1259,10 +1258,12 @@ def _dump_record(block_number: int, vault: str, public_key: HexStr) -> bytes:
 def patch_vault_validators_dump(data: bytes, last_block: int = 3_500_000):
     with (
         patch.object(
-            NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', 'bafyvaultvalidators'
+            settings.network_config.CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', 'bafyvaultvalidators'
         ),
         patch.object(
-            NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_LAST_BLOCK', BlockNumber(last_block)
+            settings.network_config.CHECKPOINTS,
+            'VAULT_VALIDATORS_LAST_BLOCK',
+            BlockNumber(last_block),
         ),
         patch('src.validators.tasks.fetch_ipfs_dump', AsyncMock(return_value=data)) as fetch_mock,
     ):

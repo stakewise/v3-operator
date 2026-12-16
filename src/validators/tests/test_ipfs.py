@@ -5,14 +5,14 @@ from eth_typing import BlockNumber
 from sw_utils.tests import faker
 from web3 import Web3
 
-from src.config.networks import HOODI, NETWORKS
+from src.config.settings import settings
 from src.validators.database import CheckpointCrud, NetworkValidatorCrud
 from src.validators.ipfs import load_genesis_validators
 
 
 @pytest.mark.usefixtures('validators_db')
 async def test_load_genesis_validators():
-    checkpoints = NETWORKS[HOODI].CHECKPOINTS
+    checkpoints = settings.network_config.CHECKPOINTS
     public_key = faker.validator_public_key()
     dump = (100).to_bytes(4, 'big') + Web3.to_bytes(hexstr=public_key)
     assert len(dump) == 52
