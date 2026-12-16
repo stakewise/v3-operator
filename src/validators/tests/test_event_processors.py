@@ -130,20 +130,18 @@ class TestVaultV2ValidatorsProcessorFromBlock:
         assert await vault_v2_validators_processor.get_from_block() == BlockNumber(3_500_001)
 
     async def test_falls_back_to_keeper_genesis(
-        self, checkpoint_crud, vault_v2_validators_processor, monkeypatch
+        self, checkpoint_crud, vault_v2_validators_processor
     ):
         keeper_genesis = NETWORKS[HOODI].KEEPER_GENESIS_BLOCK
-        monkeypatch.setattr(NETWORKS[HOODI], 'PECTRA_BLOCK', BlockNumber(0))
 
-        assert await vault_v2_validators_processor.get_from_block() == keeper_genesis
+        with mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', BlockNumber(0)):
+            assert await vault_v2_validators_processor.get_from_block() == keeper_genesis
 
-    async def test_falls_back_to_pectra_block(
-        self, checkpoint_crud, vault_v2_validators_processor, monkeypatch
-    ):
+    async def test_falls_back_to_pectra_block(self, checkpoint_crud, vault_v2_validators_processor):
         pectra_block = BlockNumber(NETWORKS[HOODI].KEEPER_GENESIS_BLOCK + 1_000)
-        monkeypatch.setattr(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block)
 
-        assert await vault_v2_validators_processor.get_from_block() == pectra_block
+        with mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block):
+            assert await vault_v2_validators_processor.get_from_block() == pectra_block
 
 
 class TestGetLatestVaultV2ValidatorPublicKeys:
@@ -159,11 +157,13 @@ class TestGetLatestVaultV2ValidatorPublicKeys:
             from_block=BlockNumber(3_500_001)
         )
 
-    async def test_falls_back_to_v2_genesis_block(self, checkpoint_crud, monkeypatch):
+    async def test_falls_back_to_v2_genesis_block(self, checkpoint_crud):
         pectra_block = BlockNumber(NETWORKS[HOODI].KEEPER_GENESIS_BLOCK + 1_000)
-        monkeypatch.setattr(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block)
 
-        with mock.patch('src.validators.event_processors.VaultContract') as vault_contract:
+        with (
+            mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block),
+            mock.patch('src.validators.event_processors.VaultContract') as vault_contract,
+        ):
             contract = vault_contract.return_value
             contract.get_v2_validator_registered_public_keys = mock.AsyncMock(return_value=[])
             await get_latest_vault_v2_validator_public_keys(settings.vault)
@@ -219,11 +219,14 @@ class TestProcessNetworkValidatorEvents:
         assert len(validators) == 2
         slot_mock.assert_not_called()
 
-    async def test_fork_not_scheduled_skips_block_fetch(self, validators_db, monkeypatch):
-        monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH)
+    async def test_fork_not_scheduled_skips_block_fetch(self, validators_db):
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
-        with patch_deposit_signature(), patch_block_slot(lambda _: 0) as slot_mock:
+        with (
+            mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH),
+            patch_deposit_signature(),
+            patch_block_slot(lambda _: 0) as slot_mock,
+        ):
             validators, builder_deposits = await process_network_validator_events([event])
 
         assert validators == []

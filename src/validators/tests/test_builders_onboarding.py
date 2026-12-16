@@ -376,8 +376,9 @@ class TestGetValidatorsStartIndex:
 
 class TestGlamsterdamNotScheduled:
     @pytest.fixture(autouse=True)
-    def glamsterdam_not_scheduled(self, monkeypatch, fake_settings) -> None:
-        monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH)
+    def glamsterdam_not_scheduled(self, fake_settings) -> Iterator[None]:
+        with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH):
+            yield
 
     def test_not_blocked_without_builder_deposits(self):
         assert not is_validator_approvals_blocked()
