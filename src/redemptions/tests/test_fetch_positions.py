@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from eth_typing import BlockNumber, HexStr
 from web3 import Web3
+from web3.exceptions import Web3RPCError
 from web3.types import Wei
 
 from src.common.contracts import VaultContract, multicall_contract
@@ -16,6 +17,7 @@ from src.redemptions.fetch_positions import (
     cached_fetch_positions_from_ipfs,
     cached_iter_processed_shares,
     fetch_positions_from_ipfs,
+    fetch_positions_with_processed_shares,
     iter_live_shares,
     iter_processed_shares,
     update_positions_cache,
@@ -165,6 +167,30 @@ class TestUpdateProcessedSharesCache:
         assert cache.checkpoint_block == BlockNumber(100)
         expected_key = Web3.to_hex(pos.leaf_hash(4))
         assert cache.data == {expected_key: processed}
+
+    async def test_rpc_error_keeps_cache_unchanged(self):
+        cache = ProcessedSharesCache()
+        cache.nonce = 4
+        cache.checkpoint_block = BlockNumber(90)
+        cache.data = {HexStr('0xabc'): Wei(123)}
+
+        with (
+            patch(f'{MODULE}.os_token_redeemer_contract.nonce', new=AsyncMock(return_value=5)),
+            patch(
+                f'{MODULE}.fetch_positions_from_ipfs',
+                new=AsyncMock(return_value=[make_position(leaf_shares=1000)]),
+            ),
+            patch(
+                f'{MODULE}.os_token_redeemer_contract.multicall_leaf_to_processed_shares',
+                new=AsyncMock(side_effect=Web3RPCError('header not found')),
+            ),
+            pytest.raises(Web3RPCError, match='header not found'),
+        ):
+            await update_processed_shares_cache(BlockNumber(100))
+
+        assert cache.nonce == 4
+        assert cache.checkpoint_block == BlockNumber(90)
+        assert cache.data == {'0xabc': Wei(123)}
 
 
 class TestIpfsPositionsCacheIsValidFor:
@@ -492,3 +518,33 @@ class TestCachedIterProcessedShares:
             ]
 
         assert results == [Wei(999)]
+
+
+class TestFetchPositionsWithProcessedShares:
+    async def test_enriches_positions_in_order(self):
+        positions = [make_position(leaf_shares=w) for w in [100, 200]]
+
+        with (
+            patch(f'{MODULE}.fetch_positions_from_ipfs', new=AsyncMock(return_value=positions)),
+            patch(
+                f'{MODULE}.os_token_redeemer_contract.multicall_leaf_to_processed_shares',
+                new=AsyncMock(return_value=[Wei(10), Wei(20)]),
+            ),
+        ):
+            result = await fetch_positions_with_processed_shares(nonce=NONCE, block_number=BLOCK)
+
+        assert [p.owner for p in result] == [p.owner for p in positions]
+        assert [p.processed_shares for p in result] == [Wei(10), Wei(20)]
+
+    async def test_rpc_error_is_raised(self):
+        positions = [make_position(leaf_shares=w) for w in [100, 200]]
+
+        with (
+            patch(f'{MODULE}.fetch_positions_from_ipfs', new=AsyncMock(return_value=positions)),
+            patch(
+                f'{MODULE}.os_token_redeemer_contract.multicall_leaf_to_processed_shares',
+                new=AsyncMock(side_effect=Web3RPCError('header not found')),
+            ),
+            pytest.raises(Web3RPCError, match='header not found'),
+        ):
+            await fetch_positions_with_processed_shares(nonce=NONCE, block_number=BLOCK)
