@@ -9,7 +9,7 @@ from web3 import Web3
 from web3.types import BlockNumber, Gwei, Wei
 
 from src.common.clients import execution_client
-from src.common.consensus import get_chain_latest_head
+from src.common.consensus import get_chain_latest_head, wait_for_chain_latest_head
 from src.common.contracts import VaultContract, validators_registry_contract
 from src.common.execution import check_gas_price
 from src.common.harvest import get_harvest_params
@@ -201,6 +201,8 @@ async def fund_validators_chunk(
         logger.info('Successfully funded validator(s) with public key(s) %s', ', '.join(pub_keys))
         tx_data = await execution_client.eth.get_transaction(tx_hash)
         metrics.last_funding_block.labels(network=settings.network).set(tx_data['blockNumber'])
+        # Vault assets are read at the chain head: wait for it to include the spent assets
+        await wait_for_chain_latest_head(tx_data['blockNumber'])
     return tx_hash
 
 
@@ -305,6 +307,8 @@ async def _register_new_validators(
         logger.info('Successfully registered validator(s) with public key(s) %s', pub_keys)
         tx_data = await execution_client.eth.get_transaction(tx_hash)
         metrics.last_registration_block.labels(network=settings.network).set(tx_data['blockNumber'])
+        # Vault assets are read at the chain head: wait for it to include the spent assets
+        await wait_for_chain_latest_head(tx_data['blockNumber'])
 
     return tx_hash
 

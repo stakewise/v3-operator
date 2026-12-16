@@ -1,6 +1,6 @@
 import logging
 from contextlib import contextmanager
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from eth_typing import BlockNumber, HexStr
@@ -22,10 +22,12 @@ from src.validators.tasks import (
     _get_funding_amounts,
     _parse_vault_validators_dump,
     fetch_vault_validators_public_keys,
+    fund_validators_chunk,
     get_vault_assets,
     load_vault_validators,
+    register_new_validators,
 )
-from src.validators.typings import VaultValidator
+from src.validators.typings import Validator, VaultValidator
 
 
 @contextmanager
@@ -949,6 +951,88 @@ class TestProcessFunding:
         assert batch_2 == {pub_key_1: ether_to_gwei(32)}
         # 100 - 30 - 31 - 32 = 7
         assert result == ether_to_gwei(7)
+
+
+@pytest.mark.usefixtures('fake_settings')
+class TestWaitForTransactionBlock:
+    """The next cycle must not read vault assets at a chain head that precedes the
+    transaction, otherwise it tries to spend the same assets again."""
+
+    @pytest.mark.parametrize(('tx_hash', 'waits'), [(HexStr('0xabc'), True), (None, False)])
+    async def test_funding(self, tx_hash: HexStr | None, waits: bool):
+        with (
+            self.patch_chain(tx_block=101) as mock_wait,
+            patch('src.validators.tasks.tx_fund_validators', new=AsyncMock(return_value=tx_hash)),
+        ):
+            result = await fund_validators_chunk(
+                validator_fundings=[(faker.validator_public_key(), ether_to_gwei(1))],
+                harvest_params=None,
+            )
+
+        assert result == tx_hash
+        self.check_wait(mock_wait, waits)
+
+    @pytest.mark.parametrize(('tx_hash', 'waits'), [(HexStr('0xabc'), True), (None, False)])
+    async def test_registration(self, tx_hash: HexStr | None, waits: bool):
+        validator = Validator(
+            public_key=faker.validator_public_key(),
+            deposit_signature=HexStr('0x'),
+            amount=ether_to_gwei(32),
+        )
+        module = 'src.validators.tasks'
+        with (
+            self.patch_chain(tx_block=101) as mock_wait,
+            patch(f'{module}.is_validator_approvals_blocked', return_value=False),
+            patch(
+                f'{module}.get_protocol_config',
+                new=AsyncMock(return_value=Mock(validators_approval_batch_limit=10)),
+            ),
+            patch(
+                f'{module}.validators_registry_contract',
+                Mock(get_registry_root=AsyncMock(return_value=HexStr('0x'))),
+            ),
+            patch(
+                f'{module}.get_validators_for_registration',
+                new=AsyncMock(return_value=[validator]),
+            ),
+            patch(f'{module}.get_validators_manager_signature', return_value=HexStr('0x')),
+            patch(f'{module}.check_gas_price', new=AsyncMock(return_value=True)),
+            patch(
+                f'{module}.poll_validation_approval', new=AsyncMock(return_value=(Mock(), Mock()))
+            ),
+            patch(
+                f'{module}.validate_index_and_register_validators',
+                new=AsyncMock(return_value=tx_hash),
+            ),
+        ):
+            result = await register_new_validators(
+                vault_assets=ether_to_gwei(32), harvest_params=None, keystore=None
+            )
+
+        assert result == tx_hash
+        self.check_wait(mock_wait, waits)
+
+    @staticmethod
+    @contextmanager
+    def patch_chain(tx_block: int):
+        get_transaction = AsyncMock(return_value={'blockNumber': tx_block})
+        with (
+            patch(
+                'src.validators.tasks.execution_client',
+                Mock(eth=Mock(get_transaction=get_transaction)),
+            ),
+            patch(
+                'src.validators.tasks.wait_for_chain_latest_head', new_callable=AsyncMock
+            ) as mock_wait,
+        ):
+            yield mock_wait
+
+    @staticmethod
+    def check_wait(mock_wait: AsyncMock, waits: bool):
+        if waits:
+            mock_wait.assert_awaited_once_with(101)
+        else:
+            mock_wait.assert_not_awaited()
 
 
 @pytest.mark.usefixtures('fake_settings')
