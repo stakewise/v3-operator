@@ -17,6 +17,7 @@ from sw_utils import get_chain_finalized_head as sw_get_chain_finalized_head
 from sw_utils.consensus import get_chain_epoch_head as sw_get_chain_epoch_head
 from sw_utils.consensus import get_chain_latest_head as sw_get_chain_latest_head
 from sw_utils.typings import ChainHead
+from web3.types import BlockNumber
 
 from src.common.clients import consensus_client, execution_client
 from src.config.settings import settings
@@ -24,6 +25,25 @@ from src.config.settings import settings
 logger = logging.getLogger(__name__)
 
 EXECUTION_HEAD_SYNC_POLL_INTERVAL = 0.5
+CHAIN_HEAD_POLL_INTERVAL = 1
+
+
+async def wait_for_chain_latest_head(block_number: BlockNumber) -> ChainHead:
+    """
+    Waits until the latest chain head includes the execution block `block_number`.
+
+    Post-Glamsterdam the head resolves to the parent execution block, so a transaction
+    is visible at the chain head only after the next consensus block, or later if slots
+    are missed. Call it after a transaction whose effects are read at the chain head.
+    """
+    while True:
+        try:
+            chain_head = await get_chain_latest_head()
+            if chain_head.block_number >= block_number:
+                return chain_head
+        except ExecutionBehindConsensusError as e:
+            logger.warning('The execution client is behind the consensus client: %s', e)
+        await asyncio.sleep(CHAIN_HEAD_POLL_INTERVAL)
 
 
 async def get_chain_latest_head() -> ChainHead:

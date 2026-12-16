@@ -7,12 +7,14 @@ from sw_utils.typings import ChainHead
 
 from src.common.clients import consensus_client, execution_client
 from src.common.consensus import (
+    CHAIN_HEAD_POLL_INTERVAL,
     EXECUTION_HEAD_SYNC_POLL_INTERVAL,
     _check_execution_has_block,
     get_chain_epoch_head,
     get_chain_finalized_head,
     get_chain_latest_head,
     wait_for_chain_finalized_head,
+    wait_for_chain_latest_head,
 )
 from src.common.tests.factories import create_chain_head
 from src.config.settings import settings
@@ -244,6 +246,39 @@ class TestGetChainLatestHead:
 
         with pytest.raises(ValueError, match='boom'):
             await get_chain_latest_head()
+
+        mocked_sleep.assert_not_awaited()
+
+
+@pytest.mark.usefixtures('fake_settings')
+class TestWaitForChainLatestHead:
+    async def test_waits_until_head_includes_the_block(self, mocked_sleep: mock.AsyncMock):
+        parent_head = create_chain_head(slot=1000, block_number=99)
+        head = create_chain_head(slot=1001, block_number=100)
+        with mock.patch(
+            'src.common.consensus.get_chain_latest_head',
+            new_callable=mock.AsyncMock,
+            side_effect=[
+                parent_head,
+                ExecutionBehindConsensusError('block is not available'),
+                head,
+            ],
+        ):
+            assert await wait_for_chain_latest_head(100) == head
+
+        assert mocked_sleep.await_args_list == [mock.call(CHAIN_HEAD_POLL_INTERVAL)] * 2
+
+    @pytest.mark.parametrize('head_block_number', [100, 101])
+    async def test_returns_without_sleeping(
+        self, head_block_number: int, mocked_sleep: mock.AsyncMock
+    ):
+        head = create_chain_head(slot=1000, block_number=head_block_number)
+        with mock.patch(
+            'src.common.consensus.get_chain_latest_head',
+            new_callable=mock.AsyncMock,
+            return_value=head,
+        ):
+            assert await wait_for_chain_latest_head(100) == head
 
         mocked_sleep.assert_not_awaited()
 
