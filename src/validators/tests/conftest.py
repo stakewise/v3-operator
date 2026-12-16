@@ -1,3 +1,6 @@
+from typing import Iterator
+from unittest import mock
+
 import pytest
 
 from src.config.networks import HOODI, NETWORKS
@@ -60,7 +63,7 @@ def compounding_creds(fake_settings) -> str:
 
 
 @pytest.fixture
-def fork_epoch(monkeypatch, fake_settings) -> int:
+def fork_epoch(fake_settings) -> Iterator[int]:
     """Schedules Glamsterdam at `FORK_EPOCH`."""
-    monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
-    return FORK_EPOCH
+    with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH):
+        yield FORK_EPOCH
