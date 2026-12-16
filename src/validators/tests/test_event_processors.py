@@ -219,7 +219,7 @@ class TestProcessNetworkValidatorEvents:
         assert len(validators) == 2
         slot_mock.assert_not_called()
 
-    async def test_fork_not_scheduled_skips_block_fetch(self, validators_db):
+    async def test_fork_not_scheduled_skips_block_fetch(self, validators_db, no_fork_builders):
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
         with (
