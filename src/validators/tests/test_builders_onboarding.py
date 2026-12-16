@@ -376,7 +376,7 @@ class TestGetValidatorsStartIndex:
 
 class TestGlamsterdamNotScheduled:
     @pytest.fixture(autouse=True)
-    def glamsterdam_not_scheduled(self, fake_settings) -> Iterator[None]:
+    def glamsterdam_not_scheduled(self, fake_settings, no_fork_builders) -> Iterator[None]:
         with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH):
             yield
 
