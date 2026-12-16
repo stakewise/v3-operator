@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import pytest
 from eth_typing import BlockNumber, HexStr
-from sw_utils import ChainHead
+from sw_utils import FAR_FUTURE_EPOCH, ChainHead
 from sw_utils.tests import faker
 from web3.types import Gwei
 
 from src.common.tests.factories import create_chain_head
+from src.config.networks import HOODI, NETWORKS
 from src.validators.builders_onboarding import (
     get_validators_start_index,
     is_validator_approvals_blocked,
@@ -374,6 +375,10 @@ class TestGetValidatorsStartIndex:
 
 
 class TestGlamsterdamNotScheduled:
+    @pytest.fixture(autouse=True)
+    def glamsterdam_not_scheduled(self, monkeypatch, fake_settings) -> None:
+        monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH)
+
     def test_not_blocked_without_builder_deposits(self):
         assert not is_validator_approvals_blocked()
 
