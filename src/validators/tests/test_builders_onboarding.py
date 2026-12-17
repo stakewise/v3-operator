@@ -1,5 +1,8 @@
+from contextlib import contextmanager
+from typing import Iterator, Sequence
 from unittest import mock
 
+import aiohttp
 import pytest
 from eth_typing import BlockNumber, HexStr
 from sw_utils.tests import faker
@@ -167,6 +170,77 @@ class TestResolveBuildersOnboarding:
         assert NetworkValidatorCrud().is_validator_registered(public_key)
         assert _onboarding_checkpoint() == FORK_EPOCH
 
+    async def test_keeps_builder_with_post_fork_deposit(self):
+        _set_scanned()
+        deposited = _save_network_validator()
+        # its only post-fork deposit is invalid
+        invalid_deposited = _save_network_validator()
+        events = {
+            'valid': NetworkValidator(deposited, FORK_FIRST_BLOCK),
+            'invalid': None,
+        }
+        with (
+            _patch_consensus_client(builders=[deposited, invalid_deposited]),
+            mock.patch(f'{MODULE}.validators_registry_contract') as registry,
+            mock.patch(
+                f'{MODULE}._get_glamsterdam_first_block_number', return_value=FORK_FIRST_BLOCK
+            ),
+            mock.patch(
+                f'{MODULE}.process_network_validator_event',
+                side_effect=lambda event, _fork_version: events[event],
+            ),
+        ):
+            registry.get_deposit_events = mock.AsyncMock(return_value=list(events))
+            await resolve_builders_onboarding(_chain_head())
+
+        assert NetworkValidatorCrud().get_registered_public_keys(
+            [deposited, invalid_deposited]
+        ) == {deposited}
+        assert _onboarding_checkpoint() == FORK_EPOCH
+
+    @pytest.mark.parametrize('failing_method', ['get_builders', 'get_pending_deposits'])
+    async def test_fork_state_unavailable(self, failing_method):
+        _set_scanned()
+        builder = _save_network_validator()
+        _save_builder_deposit()
+
+        with _patch_consensus_client(builders=[builder]) as consensus_client:
+            getattr(consensus_client, failing_method).side_effect = aiohttp.ClientResponseError(
+                mock.Mock(), (), status=404
+            )
+            with pytest.raises(aiohttp.ClientResponseError):
+                await resolve_builders_onboarding(_chain_head())
+
+        assert NetworkValidatorCrud().is_validator_registered(builder)
+        assert BuilderDepositCrud().has_builder_deposits()
+        assert _onboarding_checkpoint() is None
+        with _patch_current_slot(FORK_SLOT):
+            assert is_validator_approvals_blocked()
+
+    async def test_rolls_back_when_transaction_fails(self):
+        _set_scanned()
+        became_validator = _save_builder_deposit()
+
+        with _patch_consensus_client(validators=[became_validator]):
+            with (
+                mock.patch.object(
+                    BuilderDepositCrud, 'delete_all_builder_deposits', side_effect=RuntimeError
+                ),
+                pytest.raises(RuntimeError),
+            ):
+                await resolve_builders_onboarding(_chain_head())
+
+            assert not NetworkValidatorCrud().is_validator_registered(became_validator)
+            assert BuilderDepositCrud().has_builder_deposits()
+            assert _onboarding_checkpoint() is None
+
+            # the next cycle succeeds
+            await resolve_builders_onboarding(_chain_head())
+
+        assert NetworkValidatorCrud().is_validator_registered(became_validator)
+        assert not BuilderDepositCrud().has_builder_deposits()
+        assert _onboarding_checkpoint() == FORK_EPOCH
+
 
 async def test_process_validators_skips_when_blocked():
     _save_builder_deposit()
@@ -193,6 +267,22 @@ def _chain_head(slot: int = FORK_SLOT + 10) -> ChainHead:
         block_number=CHAIN_HEAD_BLOCK,
         consensus_ts=Timestamp(0),
     )
+
+
+@contextmanager
+def _patch_consensus_client(
+    builders: Sequence[HexStr] = (), validators: Sequence[HexStr] = ()
+) -> Iterator[mock.MagicMock]:
+    """`builders` are in the fork state, `validators` are in the chain head state."""
+    with mock.patch(f'{MODULE}.consensus_client') as consensus_client:
+        consensus_client.get_builders = mock.AsyncMock(
+            return_value=[{'builder': {'pubkey': public_key}} for public_key in builders]
+        )
+        consensus_client.get_validators_by_ids = mock.AsyncMock(
+            return_value=_validators_response(list(validators))
+        )
+        consensus_client.get_pending_deposits = mock.AsyncMock(return_value=[])
+        yield consensus_client
 
 
 def _patch_current_slot(slot: int):
