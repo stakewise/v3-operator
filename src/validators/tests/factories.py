@@ -11,7 +11,6 @@ from web3 import Web3
 from web3.datastructures import AttributeDict
 from web3.types import EventData, Gwei
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import MIN_ACTIVATION_BALANCE_GWEI, settings
 from src.validators.database import BuilderDepositCrud, NetworkValidatorCrud
 from src.validators.event_processors import NetworkValidatorsProcessor
@@ -22,8 +21,7 @@ from src.validators.typings import (
     ValidatorConsolidationData,
 )
 
-FORK_EPOCH = 10
-FORK_SLOT = FORK_EPOCH * NETWORKS[HOODI].SLOTS_PER_EPOCH
+GLAMSTERDAM_EPOCH = 10
 
 
 def create_consensus_validator(
@@ -119,7 +117,7 @@ async def run_network_validators_processor(
     events: list[EventData],
     to_block: BlockNumber,
     processor_class: type[NetworkValidatorsProcessor] = NetworkValidatorsProcessor,
-    slot_by_block: Callable[[int], int] = lambda _: FORK_SLOT - 1,
+    slot_by_block: Callable[[int], int] = lambda _: settings.network_config.GLAMSTERDAM_SLOT - 1,
 ) -> None:
     with mock.patch('src.validators.event_processors.ValidatorsRegistryContract'):
         processor = processor_class()
