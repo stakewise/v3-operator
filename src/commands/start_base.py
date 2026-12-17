@@ -4,9 +4,8 @@ import logging
 from sw_utils import EventScanner, InterruptHandler
 
 import src
-from src.common.checks import wait_execution_catch_up_consensus
 from src.common.clients import close_clients, setup_clients
-from src.common.consensus import get_chain_finalized_head
+from src.common.consensus import wait_for_chain_finalized_head
 from src.common.execution import WalletTask, update_oracles_cache
 from src.common.logging import setup_logging
 from src.common.metrics import MetricsTask, metrics, metrics_server
@@ -15,7 +14,11 @@ from src.common.utils import get_build_version
 from src.config.settings import settings
 from src.exits.tasks import ExitSignatureTask
 from src.harvest.tasks import HarvestTask
-from src.validators.database import NetworkValidatorCrud
+from src.validators.database import (
+    BuilderDepositCrud,
+    CheckpointCrud,
+    NetworkValidatorCrud,
+)
 from src.validators.execution import NetworkValidatorsStartupProcessor
 from src.validators.keystores.base import BaseKeystore
 from src.validators.keystores.load import load_keystore
@@ -46,6 +49,8 @@ async def process() -> None:
         await metrics_server()
 
     NetworkValidatorCrud().setup()
+    BuilderDepositCrud().setup()
+    CheckpointCrud().setup()
 
     # load network validators from ipfs dump
     await load_genesis_validators()
@@ -75,8 +80,7 @@ async def process() -> None:
     network_validators_scanner = EventScanner(network_validators_startup_processor)
 
     logger.info('Syncing network validator events...')
-    chain_state = await get_chain_finalized_head()
-    await wait_execution_catch_up_consensus(chain_state)
+    chain_state = await wait_for_chain_finalized_head()
     await network_validators_scanner.process_new_events(chain_state.block_number)
 
     logger.info('Updating oracles cache...')

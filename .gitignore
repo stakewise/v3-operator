@@ -21,3 +21,4 @@ database
 .python-version
 .history
 local
+jwt.hex

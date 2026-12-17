@@ -251,6 +251,15 @@ class ValidatorsRegistryContract(ContractWrapper):
         """Fetches the latest validators registry root."""
         return await self.contract.functions.get_deposit_root().call()
 
+    async def get_deposit_events(
+        self, from_block: BlockNumber, to_block: BlockNumber | None = None
+    ) -> list[EventData]:
+        return await self._get_events(
+            self.events.DepositEvent,  # type: ignore
+            from_block=from_block,
+            to_block=to_block or await self.execution_client.eth.get_block_number(),
+        )
+
 
 class KeeperContract(ContractWrapper, ErrorMixin):
     abi_path = 'abi/IKeeper.json'
