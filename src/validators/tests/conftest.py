@@ -10,7 +10,7 @@ from src.validators.database import (
     NetworkValidatorCrud,
     VaultValidatorCrud,
 )
-from src.validators.tests.factories import FORK_EPOCH
+from src.validators.tests.factories import GLAMSTERDAM_EPOCH
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def compounding_creds(fake_settings) -> str:
 
 
 @pytest.fixture
-def fork_epoch(fake_settings) -> Iterator[int]:
-    """Schedules Glamsterdam at `FORK_EPOCH`."""
-    with mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', FORK_EPOCH):
-        yield FORK_EPOCH
+def glamsterdam_epoch(fake_settings) -> Iterator[int]:
+    """Schedules Glamsterdam at `GLAMSTERDAM_EPOCH`."""
+    with mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', GLAMSTERDAM_EPOCH):
+        yield GLAMSTERDAM_EPOCH
