@@ -6,7 +6,6 @@ from eth_typing import BlockNumber, HexStr
 from sw_utils.tests import faker
 from web3 import Web3
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.tasks import (
     _parse_vault_validators_dump,
@@ -85,7 +84,7 @@ class TestFetchVaultValidatorsPublicKeys:
         event_key = faker.validator_public_key()
 
         with (
-            patch.object(NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', ''),
+            patch.object(settings.network_config.CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', ''),
             patch('src.validators.tasks._fetch_ipfs_dump', AsyncMock()) as fetch_mock,
             patch_vault_events([event_key]) as events_mock,
         ):
@@ -94,7 +93,7 @@ class TestFetchVaultValidatorsPublicKeys:
         assert public_keys == [event_key]
         fetch_mock.assert_not_awaited()
         events_mock.assert_awaited_once_with(
-            from_block=NETWORKS[HOODI].KEEPER_GENESIS_BLOCK, to_block=BlockNumber(3_600_000)
+            from_block=settings.network_config.KEEPER_GENESIS_BLOCK, to_block=BlockNumber(3_600_000)
         )
 
 
@@ -110,10 +109,12 @@ def _dump_record(block_number: int, vault: str, public_key: HexStr) -> bytes:
 def patch_vault_validators_dump(data: bytes, last_block: int = 3_500_000):
     with (
         patch.object(
-            NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', 'bafyvaultvalidators'
+            settings.network_config.CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', 'bafyvaultvalidators'
         ),
         patch.object(
-            NETWORKS[HOODI].CHECKPOINTS, 'VAULT_VALIDATORS_LAST_BLOCK', BlockNumber(last_block)
+            settings.network_config.CHECKPOINTS,
+            'VAULT_VALIDATORS_LAST_BLOCK',
+            BlockNumber(last_block),
         ),
         patch('src.validators.tasks._fetch_ipfs_dump', AsyncMock(return_value=data)) as fetch_mock,
     ):
