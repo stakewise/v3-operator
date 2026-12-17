@@ -125,14 +125,14 @@ class TestResolveBuildersOnboarding:
             consensus_client.get_builders = mock.AsyncMock(return_value=builders)
             consensus_client.get_validators_by_ids = get_validators_by_ids
             consensus_client.get_pending_deposits = mock.AsyncMock(return_value=[])
-            registry.events.DepositEvent.get_logs = mock.AsyncMock(return_value=[])
+            registry.get_deposit_events = mock.AsyncMock(return_value=[])
             with mock.patch(
                 f'{MODULE}._get_glamsterdam_first_block_number', return_value=FORK_FIRST_BLOCK
             ):
                 await resolve_builders_onboarding(_chain_head())
 
         consensus_client.get_builders.assert_awaited_once_with(state_id=str(FORK_SLOT))
-        registry.events.DepositEvent.get_logs.assert_awaited_once_with(
+        registry.get_deposit_events.assert_awaited_once_with(
             from_block=FORK_FIRST_BLOCK, to_block=CHAIN_HEAD_BLOCK
         )
         network_validators = NetworkValidatorCrud().get_registered_public_keys(

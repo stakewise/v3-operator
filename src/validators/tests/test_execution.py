@@ -109,10 +109,10 @@ async def test_get_latest_deposits():
         _patch_block_slot(fork_block=100),
         mock.patch(f'{MODULE}.validators_registry_contract') as registry,
     ):
-        registry.events.DepositEvent.get_logs = mock.AsyncMock(return_value=[builder, validator])
+        registry.get_deposit_events = mock.AsyncMock(return_value=[builder, validator])
         public_keys, builder_deposits = await get_latest_deposits()
 
-    registry.events.DepositEvent.get_logs.assert_awaited_once_with(from_block=81)
+    registry.get_deposit_events.assert_awaited_once_with(from_block=81)
     assert public_keys == {Web3.to_hex(validator['args']['pubkey'])}
     assert builder_deposits == [
         BuilderDeposit(Web3.to_hex(builder['args']['pubkey']), BlockNumber(90))

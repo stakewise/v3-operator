@@ -84,9 +84,7 @@ async def get_latest_deposits() -> tuple[Set[HexStr], list[BuilderDeposit]]:
     Returns public keys of new validators and builder deposits affecting validator index.
     """
     from_block = _get_network_validators_from_block()
-    new_events = await validators_registry_contract.events.DepositEvent.get_logs(
-        from_block=from_block
-    )
+    new_events = await validators_registry_contract.get_deposit_events(from_block=from_block)
     new_validators, builder_deposits = await process_network_validator_events(new_events)
     builder_deposits = _exclude_counted_builder_deposits(
         builder_deposits, validators=new_validators

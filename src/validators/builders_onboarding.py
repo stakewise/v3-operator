@@ -161,7 +161,7 @@ async def _get_onboarded_builders(chain_head: ChainHead, to_block: BlockNumber) 
     if not public_keys:
         return []
 
-    events = await validators_registry_contract.events.DepositEvent.get_logs(
+    events = await validators_registry_contract.get_deposit_events(
         from_block=await _get_glamsterdam_first_block_number(), to_block=to_block
     )
     for event in events:
