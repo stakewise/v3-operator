@@ -1,3 +1,4 @@
+from typing import Iterator
 from unittest import mock
 
 import pytest
@@ -15,8 +16,9 @@ MODULE = 'src.common.consensus'
 
 
 @pytest.fixture
-def fork_epoch(monkeypatch, fake_settings) -> None:
-    monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
+def fork_epoch(fake_settings) -> Iterator[None]:
+    with mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH):
+        yield
 
 
 @pytest.mark.usefixtures('fork_epoch')

@@ -67,11 +67,14 @@ class TestNetworkValidatorsProcessor:
 
         assert not BuilderDepositCrud().has_builder_deposits()
 
-    async def test_glamsterdam_not_scheduled(self, monkeypatch):
-        monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH)
+    async def test_glamsterdam_not_scheduled(self):
         event = _deposit_event(10, BUILDER_CREDS)
 
-        with _patch_parse_event(), mock.patch(f'{MODULE}.calc_slot_by_block_number') as calc_slot:
+        with (
+            mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH),
+            _patch_parse_event(),
+            mock.patch(f'{MODULE}.calc_slot_by_block_number') as calc_slot,
+        ):
             await NetworkValidatorsProcessor().process_events([event], BlockNumber(30))
 
         calc_slot.assert_not_called()
