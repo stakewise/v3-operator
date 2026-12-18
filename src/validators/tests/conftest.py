@@ -1,6 +1,8 @@
+from typing import Iterator
+from unittest import mock
+
 import pytest
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.database import (
     BuilderDepositCrud,
@@ -8,8 +10,7 @@ from src.validators.database import (
     NetworkValidatorCrud,
 )
 
-FORK_EPOCH = 100
-FORK_SLOT = FORK_EPOCH * 32
+GLAMSTERDAM_EPOCH = 100
 
 
 @pytest.fixture
@@ -23,7 +24,7 @@ def validators_db(fake_settings):
 
 
 @pytest.fixture
-def fork_epoch(monkeypatch, fake_settings) -> int:
-    """Schedules Glamsterdam at `FORK_EPOCH`."""
-    monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FORK_EPOCH)
-    return FORK_EPOCH
+def glamsterdam_epoch(fake_settings) -> Iterator[int]:
+    """Schedules Glamsterdam at `GLAMSTERDAM_EPOCH`."""
+    with mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', GLAMSTERDAM_EPOCH):
+        yield GLAMSTERDAM_EPOCH

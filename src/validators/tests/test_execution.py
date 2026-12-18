@@ -6,7 +6,6 @@ from sw_utils import FAR_FUTURE_EPOCH
 from sw_utils.tests import faker
 from web3 import Web3
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.database import (
     BuilderDepositCrud,
@@ -18,14 +17,13 @@ from src.validators.execution import (
     _get_network_validators_from_block,
     get_latest_deposits,
 )
-from src.validators.tests.conftest import FORK_SLOT
 from src.validators.typings import BuilderDeposit, NetworkValidator
 
 MODULE = 'src.validators.execution'
 BUILDER_CREDS = b'\xb0' + b'\x00' * 31
 COMPOUNDING_CREDS = b'\x02' + b'\x00' * 31
 
-pytestmark = pytest.mark.usefixtures('validators_db', 'fork_epoch')
+pytestmark = pytest.mark.usefixtures('validators_db', 'glamsterdam_epoch')
 
 
 @pytest.fixture(autouse=True)
@@ -67,11 +65,14 @@ class TestNetworkValidatorsProcessor:
 
         assert not BuilderDepositCrud().has_builder_deposits()
 
-    async def test_glamsterdam_not_scheduled(self, monkeypatch):
-        monkeypatch.setattr(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH)
+    async def test_glamsterdam_not_scheduled(self):
         event = _deposit_event(10, BUILDER_CREDS)
 
-        with _patch_parse_event(), mock.patch(f'{MODULE}.calc_slot_by_block_number') as calc_slot:
+        with (
+            mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH),
+            _patch_parse_event(),
+            mock.patch(f'{MODULE}.calc_slot_by_block_number') as calc_slot,
+        ):
             await NetworkValidatorsProcessor().process_events([event], BlockNumber(30))
 
         calc_slot.assert_not_called()
@@ -144,6 +145,10 @@ def _patch_block_slot(fork_block: int):
     """Blocks from `fork_block` on are processed by Glamsterdam rules."""
 
     async def calc_slot(block_number: BlockNumber) -> int:
-        return FORK_SLOT if block_number >= fork_block else FORK_SLOT - 1
+        return (
+            settings.network_config.GLAMSTERDAM_SLOT
+            if block_number >= fork_block
+            else settings.network_config.GLAMSTERDAM_SLOT - 1
+        )
 
     return mock.patch(f'{MODULE}.calc_slot_by_block_number', side_effect=calc_slot)

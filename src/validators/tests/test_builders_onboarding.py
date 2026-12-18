@@ -22,33 +22,33 @@ from src.validators.database import (
 )
 from src.validators.exceptions import ValidatorIndexUnknownError
 from src.validators.tasks import process_validators
-from src.validators.tests.conftest import FORK_EPOCH, FORK_SLOT
+from src.validators.tests.conftest import GLAMSTERDAM_EPOCH
 from src.validators.typings import BuilderDeposit, NetworkValidator
 
 MODULE = 'src.validators.builders_onboarding'
 CHAIN_HEAD_BLOCK = BlockNumber(1000)
 FORK_FIRST_BLOCK = BlockNumber(901)
 
-pytestmark = pytest.mark.usefixtures('validators_db', 'fork_epoch')
+pytestmark = pytest.mark.usefixtures('validators_db', 'glamsterdam_epoch')
 
 
 class TestIsValidatorApprovalsBlocked:
     def test_before_fork(self):
-        with _patch_current_slot(FORK_SLOT - 1):
+        with _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT - 1):
             assert not is_validator_approvals_blocked()
 
     def test_before_fork_with_builder_deposits(self):
         _save_builder_deposit()
-        with _patch_current_slot(FORK_SLOT - 1):
+        with _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT - 1):
             assert is_validator_approvals_blocked()
 
     def test_after_fork_not_resolved(self):
-        with _patch_current_slot(FORK_SLOT):
+        with _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT):
             assert is_validator_approvals_blocked()
 
     def test_after_fork_resolved(self):
         _set_resolved()
-        with _patch_current_slot(FORK_SLOT):
+        with _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT):
             assert not is_validator_approvals_blocked()
 
 
@@ -61,7 +61,7 @@ class TestGetValidatorsStartIndex:
     async def test_unsaved_builder_deposits(self):
         latest = ({faker.validator_public_key()}, [BuilderDeposit(HexStr('0x01'), BlockNumber(1))])
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT - 1),
             mock.patch(f'{MODULE}.get_latest_deposits', return_value=latest),
         ):
             with pytest.raises(ValidatorIndexUnknownError):
@@ -72,7 +72,7 @@ class TestGetValidatorsStartIndex:
         _save_network_validator()
         latest = ({faker.validator_public_key()}, [])
         with (
-            _patch_current_slot(FORK_SLOT - 1),
+            _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT - 1),
             mock.patch(f'{MODULE}.get_latest_deposits', return_value=latest),
         ):
             assert await get_validators_start_index() == 3
@@ -81,7 +81,9 @@ class TestGetValidatorsStartIndex:
 class TestResolveBuildersOnboarding:
     async def test_before_fork(self):
         with mock.patch(f'{MODULE}.consensus_client') as consensus_client:
-            await resolve_builders_onboarding(_chain_head(FORK_SLOT - 1))
+            await resolve_builders_onboarding(
+                _chain_head(settings.network_config.GLAMSTERDAM_SLOT - 1)
+            )
         consensus_client.get_builders.assert_not_called()
         assert _onboarding_checkpoint() is None
 
@@ -117,7 +119,7 @@ class TestResolveBuildersOnboarding:
         ]
 
         async def get_validators_by_ids(validator_ids, state_id):
-            assert state_id == str(FORK_SLOT + 10)
+            assert state_id == str(_chain_head_slot())
             validators = {became_validator, builder_and_validator, regular}
             return _validators_response([v for v in validator_ids if v in validators])
 
@@ -134,7 +136,9 @@ class TestResolveBuildersOnboarding:
             ):
                 await resolve_builders_onboarding(_chain_head())
 
-        consensus_client.get_builders.assert_awaited_once_with(state_id=str(FORK_SLOT))
+        consensus_client.get_builders.assert_awaited_once_with(
+            state_id=str(settings.network_config.GLAMSTERDAM_SLOT)
+        )
         registry.get_deposit_events.assert_awaited_once_with(
             from_block=FORK_FIRST_BLOCK, to_block=CHAIN_HEAD_BLOCK
         )
@@ -143,7 +147,7 @@ class TestResolveBuildersOnboarding:
         )
         assert network_validators == {became_validator, builder_and_validator, regular}
         assert not BuilderDepositCrud().has_builder_deposits()
-        assert _onboarding_checkpoint() == FORK_EPOCH
+        assert _onboarding_checkpoint() == GLAMSTERDAM_EPOCH
 
     async def test_keeps_builder_with_valid_pending_deposit(self):
         _set_scanned()
@@ -168,7 +172,7 @@ class TestResolveBuildersOnboarding:
             await resolve_builders_onboarding(_chain_head())
 
         assert NetworkValidatorCrud().is_validator_registered(public_key)
-        assert _onboarding_checkpoint() == FORK_EPOCH
+        assert _onboarding_checkpoint() == GLAMSTERDAM_EPOCH
 
     async def test_keeps_builder_with_post_fork_deposit(self):
         _set_scanned()
@@ -196,7 +200,7 @@ class TestResolveBuildersOnboarding:
         assert NetworkValidatorCrud().get_registered_public_keys(
             [deposited, invalid_deposited]
         ) == {deposited}
-        assert _onboarding_checkpoint() == FORK_EPOCH
+        assert _onboarding_checkpoint() == GLAMSTERDAM_EPOCH
 
     @pytest.mark.parametrize('failing_method', ['get_builders', 'get_pending_deposits'])
     async def test_fork_state_unavailable(self, failing_method):
@@ -214,7 +218,7 @@ class TestResolveBuildersOnboarding:
         assert NetworkValidatorCrud().is_validator_registered(builder)
         assert BuilderDepositCrud().has_builder_deposits()
         assert _onboarding_checkpoint() is None
-        with _patch_current_slot(FORK_SLOT):
+        with _patch_current_slot(settings.network_config.GLAMSTERDAM_SLOT):
             assert is_validator_approvals_blocked()
 
     async def test_rolls_back_when_transaction_fails(self):
@@ -239,7 +243,7 @@ class TestResolveBuildersOnboarding:
 
         assert NetworkValidatorCrud().is_validator_registered(became_validator)
         assert not BuilderDepositCrud().has_builder_deposits()
-        assert _onboarding_checkpoint() == FORK_EPOCH
+        assert _onboarding_checkpoint() == GLAMSTERDAM_EPOCH
 
 
 async def test_process_validators_skips_when_blocked():
@@ -260,13 +264,18 @@ def _onboarding_checkpoint() -> int | None:
     return crud.get_checkpoint(crud.CHECKPOINT_BUILDERS_ONBOARDING)
 
 
-def _chain_head(slot: int = FORK_SLOT + 10) -> ChainHead:
+def _chain_head(slot: int | None = None) -> ChainHead:
+    slot = slot or _chain_head_slot()
     return ChainHead(
         epoch=slot // 32,
         slot=slot,
         block_number=CHAIN_HEAD_BLOCK,
         consensus_ts=Timestamp(0),
     )
+
+
+def _chain_head_slot() -> int:
+    return settings.network_config.GLAMSTERDAM_SLOT + 10
 
 
 @contextmanager
@@ -306,7 +315,9 @@ def _save_network_validator(block_number: int = 10) -> HexStr:
 
 
 def _set_resolved() -> None:
-    CheckpointCrud().update_checkpoint(CheckpointCrud.CHECKPOINT_BUILDERS_ONBOARDING, FORK_EPOCH)
+    CheckpointCrud().update_checkpoint(
+        CheckpointCrud.CHECKPOINT_BUILDERS_ONBOARDING, GLAMSTERDAM_EPOCH
+    )
 
 
 def _set_scanned(block_number: BlockNumber = CHAIN_HEAD_BLOCK) -> None:
