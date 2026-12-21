@@ -7,7 +7,6 @@ from aioresponses import CallbackResult, aioresponses
 from eth_typing import BLSPubkey
 from web3 import Web3
 
-from src.config.networks import NETWORKS
 from src.config.settings import settings
 from src.validators.keystores.remote import RemoteSignerKeystore
 from src.validators.utils import get_withdrawal_credentials
@@ -31,7 +30,7 @@ class TestRemoteSignerGetDepositData:
             public_key=public_key_bytes,
             withdrawal_credentials=get_withdrawal_credentials(),
             amount=amount,
-            fork_version=NETWORKS[settings.network].GENESIS_FORK_VERSION,
+            fork_version=settings.network_config.GENESIS_FORK_VERSION,
         )
 
         assert deposit_data['pubkey'] == public_key_bytes

@@ -20,7 +20,7 @@ from src.validators.fork_builders import (
     apply_fork_builders,
 )
 from src.validators.tests.factories import (
-    FORK_EPOCH,
+    GLAMSTERDAM_EPOCH,
     create_deposit_event,
     run_network_validators_processor,
     save_builder_deposit,
@@ -34,11 +34,11 @@ BUILDER_KEY = faker.validator_public_key()
 
 
 @pytest.fixture
-def fork_builders(fork_epoch) -> Iterator[None]:
+def fork_builders(glamsterdam_epoch) -> Iterator[None]:
     with mock.patch(
         'src.validators.fork_builders._load_fork_builders',
         return_value=ForkBuilders(
-            fork_epoch=FORK_EPOCH,
+            fork_epoch=GLAMSTERDAM_EPOCH,
             first_block=FIRST_BLOCK,
             public_keys=frozenset([BUILDER_KEY]),
         ),
@@ -131,7 +131,7 @@ class TestApplyForkBuilders:
         assert BuilderDepositCrud().has_builder_deposits()
 
 
-@pytest.mark.usefixtures('validators_db', 'fork_epoch')
+@pytest.mark.usefixtures('validators_db', 'glamsterdam_epoch')
 def test_no_list_changes_nothing():
     save_builder_deposit(BlockNumber(12))
 

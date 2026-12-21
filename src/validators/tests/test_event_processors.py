@@ -6,7 +6,6 @@ from eth_typing import BlockNumber
 from sw_utils import FAR_FUTURE_EPOCH
 from sw_utils.tests import faker
 
-from src.config.networks import HOODI, NETWORKS
 from src.config.settings import settings
 from src.validators.database import (
     BuilderDepositCrud,
@@ -25,7 +24,6 @@ from src.validators.event_processors import (
     process_network_validator_events_multiprocessing,
 )
 from src.validators.tests.factories import (
-    FORK_SLOT,
     create_deposit_event,
     get_builder_deposit_keys,
     get_public_key,
@@ -62,7 +60,7 @@ class TestNetworkValidatorsProcessorFromBlock:
     ):
         assert (
             await network_validators_processor.get_from_block()
-            == NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK
+            == settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK
         )
 
     @pytest.mark.parametrize(
@@ -87,7 +85,7 @@ class TestNetworkValidatorsProcessorFromBlock:
         self, network_validator_crud, checkpoint_crud, network_validators_processor, offset
     ):
         # The genesis validators dump may be newer than a database last synced below it
-        last_block = NETWORKS[HOODI].CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK + offset
+        last_block = settings.network_config.CHECKPOINTS.GENESIS_VALIDATORS_LAST_BLOCK + offset
         save_network_validator(BlockNumber(last_block))
 
         assert await network_validators_processor.get_from_block() == BlockNumber(last_block + 1)
@@ -96,7 +94,7 @@ class TestNetworkValidatorsProcessorFromBlock:
 class TestNetworkValidatorsProcessorProcessEvents:
     @pytest.mark.usefixtures('validators_db')
     async def test_checkpoint_advances_without_validators(self, network_validators_processor):
-        to_block = BlockNumber(NETWORKS[HOODI].VALIDATORS_REGISTRY_GENESIS_BLOCK + 100)
+        to_block = BlockNumber(settings.network_config.VALIDATORS_REGISTRY_GENESIS_BLOCK + 100)
 
         await network_validators_processor.process_events([], to_block)
 
@@ -118,7 +116,7 @@ class TestVaultValidatorsProcessorFromBlock:
         assert await vault_validators_processor.get_from_block() == BlockNumber(1)
 
     async def test_falls_back_to_keeper_genesis(self, checkpoint_crud, vault_validators_processor):
-        keeper_genesis = NETWORKS[HOODI].KEEPER_GENESIS_BLOCK
+        keeper_genesis = settings.network_config.KEEPER_GENESIS_BLOCK
 
         assert await vault_validators_processor.get_from_block() == keeper_genesis
 
@@ -132,15 +130,15 @@ class TestVaultV2ValidatorsProcessorFromBlock:
     async def test_falls_back_to_keeper_genesis(
         self, checkpoint_crud, vault_v2_validators_processor
     ):
-        keeper_genesis = NETWORKS[HOODI].KEEPER_GENESIS_BLOCK
+        keeper_genesis = settings.network_config.KEEPER_GENESIS_BLOCK
 
-        with mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', BlockNumber(0)):
+        with mock.patch.object(settings.network_config, 'PECTRA_BLOCK', BlockNumber(0)):
             assert await vault_v2_validators_processor.get_from_block() == keeper_genesis
 
     async def test_falls_back_to_pectra_block(self, checkpoint_crud, vault_v2_validators_processor):
-        pectra_block = BlockNumber(NETWORKS[HOODI].KEEPER_GENESIS_BLOCK + 1_000)
+        pectra_block = BlockNumber(settings.network_config.KEEPER_GENESIS_BLOCK + 1_000)
 
-        with mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block):
+        with mock.patch.object(settings.network_config, 'PECTRA_BLOCK', pectra_block):
             assert await vault_v2_validators_processor.get_from_block() == pectra_block
 
 
@@ -158,10 +156,10 @@ class TestGetLatestVaultV2ValidatorPublicKeys:
         )
 
     async def test_falls_back_to_v2_genesis_block(self, checkpoint_crud):
-        pectra_block = BlockNumber(NETWORKS[HOODI].KEEPER_GENESIS_BLOCK + 1_000)
+        pectra_block = BlockNumber(settings.network_config.KEEPER_GENESIS_BLOCK + 1_000)
 
         with (
-            mock.patch.object(NETWORKS[HOODI], 'PECTRA_BLOCK', pectra_block),
+            mock.patch.object(settings.network_config, 'PECTRA_BLOCK', pectra_block),
             mock.patch('src.validators.event_processors.VaultContract') as vault_contract,
         ):
             contract = vault_contract.return_value
@@ -179,14 +177,17 @@ class TestProcessNetworkValidatorEvents:
         [process_network_validator_events, process_network_validator_events_multiprocessing],
     )
     async def test_splits_builder_deposits_around_fork(
-        self, validators_db, fork_epoch, process_events
+        self, validators_db, glamsterdam_epoch, process_events
     ):
         validator_event = create_deposit_event(withdrawal_credentials_prefix=b'\x01')
         compounding_event = create_deposit_event(withdrawal_credentials_prefix=b'\x02')
         before_fork = create_deposit_event(withdrawal_credentials_prefix=b'\xb0', block_number=10)
         after_fork = create_deposit_event(withdrawal_credentials_prefix=b'\xb0', block_number=11)
         invalid = create_deposit_event(withdrawal_credentials_prefix=b'\xb0', block_number=10)
-        slot_by_block = {10: FORK_SLOT - 1, 11: FORK_SLOT}
+        slot_by_block = {
+            10: settings.network_config.GLAMSTERDAM_SLOT - 1,
+            11: settings.network_config.GLAMSTERDAM_SLOT,
+        }
         events = [validator_event, compounding_event, before_fork, after_fork, invalid]
 
         # Worker threads share the patched module, worker processes would not
@@ -208,7 +209,7 @@ class TestProcessNetworkValidatorEvents:
             BuilderDeposit(public_key=get_public_key(before_fork), block_number=10)
         ]
 
-    async def test_only_builder_credentials_fetch_block(self, validators_db, fork_epoch):
+    async def test_only_builder_credentials_fetch_block(self, validators_db, glamsterdam_epoch):
         events = [
             create_deposit_event(withdrawal_credentials_prefix=b'\x01'),
             create_deposit_event(withdrawal_credentials_prefix=b'\x02'),
@@ -223,7 +224,7 @@ class TestProcessNetworkValidatorEvents:
         event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
 
         with (
-            mock.patch.object(NETWORKS[HOODI], 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH),
+            mock.patch.object(settings.network_config, 'GLAMSTERDAM_EPOCH', FAR_FUTURE_EPOCH),
             patch_deposit_signature(),
             patch_block_slot(lambda _: 0) as slot_mock,
         ):
@@ -236,10 +237,11 @@ class TestProcessNetworkValidatorEvents:
 
 class TestIsGlamsterdamBlock:
     @pytest.mark.parametrize(
-        ('slot', 'expected'), [(FORK_SLOT - 1, False), (FORK_SLOT, True)], ids=['before', 'at_fork']
+        ('slot_offset', 'expected'), [(-1, False), (0, True)], ids=['before', 'at_fork']
     )
-    async def test_uses_execution_block_timestamp(self, fork_epoch, slot, expected):
-        network_config = NETWORKS[HOODI]
+    async def test_uses_execution_block_timestamp(self, glamsterdam_epoch, slot_offset, expected):
+        network_config = settings.network_config
+        slot = network_config.GLAMSTERDAM_SLOT + slot_offset
         timestamp = network_config.GENESIS_TIMESTAMP + slot * network_config.SECONDS_PER_SLOT
         execution_client = mock.MagicMock()
         execution_client.eth.get_block = mock.AsyncMock(return_value={'timestamp': timestamp})
@@ -255,7 +257,7 @@ class TestNetworkValidatorsProcessor:
         'processor_class', [NetworkValidatorsProcessor, NetworkValidatorsStartupProcessor]
     )
     async def test_saves_builder_deposits_separately(
-        self, validators_db, fork_epoch, processor_class
+        self, validators_db, glamsterdam_epoch, processor_class
     ):
         validator_event = create_deposit_event(withdrawal_credentials_prefix=b'\x01')
         builder_event = create_deposit_event(withdrawal_credentials_prefix=b'\xb0')
@@ -273,7 +275,7 @@ class TestNetworkValidatorsProcessor:
         assert get_builder_deposit_keys() == [get_public_key(builder_event)]
         assert CheckpointCrud().get_network_validators_checkpoint() == to_block
 
-    async def test_top_up_of_counted_public_key_is_dropped(self, validators_db, fork_epoch):
+    async def test_top_up_of_counted_public_key_is_dropped(self, validators_db, glamsterdam_epoch):
         registered = save_network_validator(BlockNumber(5))
         same_batch = faker.validator_public_key()
         events = [
@@ -288,7 +290,7 @@ class TestNetworkValidatorsProcessor:
         assert not BuilderDepositCrud().has_builder_deposits()
 
     async def test_validator_deposit_after_builder_deposit_in_one_batch_is_validator(
-        self, validators_db, fork_epoch
+        self, validators_db, glamsterdam_epoch
     ):
         public_key = faker.validator_public_key()
         events = [
@@ -303,7 +305,7 @@ class TestNetworkValidatorsProcessor:
         assert crud.is_validator_registered(public_key)
         assert not BuilderDepositCrud().has_builder_deposits()
 
-    async def test_saves_in_one_transaction(self, validators_db, fork_epoch):
+    async def test_saves_in_one_transaction(self, validators_db, glamsterdam_epoch):
         events = [
             create_deposit_event(withdrawal_credentials_prefix=b'\x01'),
             create_deposit_event(withdrawal_credentials_prefix=b'\xb0'),
@@ -320,7 +322,7 @@ class TestNetworkValidatorsProcessor:
 
 
 class TestGetLatestDeposits:
-    async def test_tail_validators_and_builder_deposits(self, validators_db, fork_epoch):
+    async def test_tail_validators_and_builder_deposits(self, validators_db, glamsterdam_epoch):
         registered = save_network_validator(BlockNumber(5))
         CheckpointCrud().update_network_validators_checkpoint(BlockNumber(900))
         validator_event = create_deposit_event(withdrawal_credentials_prefix=b'\x01')
@@ -331,7 +333,7 @@ class TestGetLatestDeposits:
 
         with (
             patch_deposit_signature(),
-            patch_block_slot(lambda _: FORK_SLOT - 1),
+            patch_block_slot(lambda _: settings.network_config.GLAMSTERDAM_SLOT - 1),
             patch_tail_events([validator_event, builder_event, top_up_event]) as events_mock,
         ):
             public_keys, builder_deposits = await get_latest_deposits()
