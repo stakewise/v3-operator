@@ -265,17 +265,21 @@ async def _split_builder_deposits(
         if validator is None:
             continue
 
-        if not _is_builder_withdrawal_credentials(event['args']['withdrawal_credentials']):
-            validators.append(validator)
-        elif fork_builders is not None:
-            if not fork_builders.is_builder_deposit(validator.public_key, validator.block_number):
-                validators.append(validator)
-        elif await _is_glamsterdam_block(validator.block_number):
-            validators.append(validator)
-        else:
-            builder_deposits.append(
-                BuilderDeposit(public_key=validator.public_key, block_number=validator.block_number)
-            )
+        if _is_builder_withdrawal_credentials(event['args']['withdrawal_credentials']):
+            if fork_builders is not None:
+                if fork_builders.is_builder_deposit(validator.public_key, validator.block_number):
+                    # Onboarded as a builder at the fork: not a validator, nothing to resolve
+                    continue
+            elif not await _is_glamsterdam_block(validator.block_number):
+                # Pre-fork deposit with an unknown outcome, resolved at the fork
+                builder_deposits.append(
+                    BuilderDeposit(
+                        public_key=validator.public_key, block_number=validator.block_number
+                    )
+                )
+                continue
+
+        validators.append(validator)
 
     return validators, builder_deposits
 
