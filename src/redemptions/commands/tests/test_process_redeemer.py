@@ -32,6 +32,9 @@ META_VAULT_2 = Web3.to_checksum_address('0x' + '66' * 20)
 OWNER_1 = Web3.to_checksum_address('0x' + '33' * 20)
 OWNER_2 = Web3.to_checksum_address('0x' + '44' * 20)
 
+# More than any test position holds, so the queue is not the limiting factor.
+QUEUED_SHARES = Wei(10**30)
+
 
 class TestRedeemPositions:
     async def test_empty_positions(self) -> None:
@@ -39,6 +42,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree(),
                 os_token_positions=[],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(),
                 block_number=BlockNumber(100),
             )
@@ -51,6 +55,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(),
                 block_number=BlockNumber(100),
             )
@@ -65,6 +70,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -84,6 +90,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=converter,
                 block_number=BlockNumber(100),
             )
@@ -120,6 +127,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -137,6 +145,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -154,6 +163,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -171,6 +181,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -190,6 +201,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -204,6 +216,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -222,6 +235,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos1, pos2]),
                 os_token_positions=[pos1, pos2],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -247,6 +261,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(),
                 block_number=BlockNumber(100),
             )
@@ -261,6 +276,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(),
                 block_number=BlockNumber(100),
             )
@@ -277,6 +293,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -299,6 +316,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -323,6 +341,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -348,6 +367,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -374,6 +394,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -399,6 +420,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -417,6 +439,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
                 dry_run=True,
@@ -437,6 +460,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -452,6 +476,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -471,6 +496,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos1, pos2]),
                 os_token_positions=[pos1, pos2],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -499,6 +525,7 @@ class TestRedeemPositions:
             await redeem_positions(
                 tree=make_tree([pos1, pos2]),
                 os_token_positions=[pos1, pos2],
+                queued_shares=QUEUED_SHARES,
                 converter=make_converter(100, 100),
                 block_number=BlockNumber(100),
             )
@@ -507,6 +534,88 @@ class TestRedeemPositions:
         submitted = _submitted_position(mocks)
         assert submitted.owner == OWNER_2
         assert submitted.shares_to_redeem == Wei(500)
+
+    async def test_illiquid_vault_leaves_queue_to_later_positions(self) -> None:
+        """A position on a vault without withdrawable assets does not use up the queue,
+        even when it could cover it alone."""
+        pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
+        pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=1000, processed_shares=0)
+
+        with _mock_redeem_positions(
+            withdrawable=AsyncMock(side_effect=[Wei(0), Wei(10000)])
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos1, pos2]),
+                os_token_positions=[pos1, pos2],
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['submit_mock'].await_count == 1
+        submitted = _submitted_position(mocks)
+        assert submitted.owner == OWNER_2
+        assert submitted.shares_to_redeem == Wei(600)
+
+    async def test_capped_position_leaves_rest_of_queue_to_later_positions(self) -> None:
+        """Only the redeemed part of a capped position counts towards the queue."""
+        pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
+        pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=1000, processed_shares=0)
+
+        with _mock_redeem_positions(
+            withdrawable=AsyncMock(side_effect=[Wei(100), Wei(10000)])
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos1, pos2]),
+                os_token_positions=[pos1, pos2],
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        # Withdrawable of 100 minus the haircut (floored), then the rest of the queue
+        assert _submitted_position(mocks, 0).shares_to_redeem == Wei(99)
+        assert _submitted_position(mocks, 1).shares_to_redeem == Wei(501)
+
+    @pytest.mark.parametrize('dry_run', [False, True])
+    async def test_stops_once_queue_is_redeemed(self, dry_run: bool) -> None:
+        positions = [
+            make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=400, processed_shares=0),
+            make_position(vault=VAULT_1, owner=OWNER_2, leaf_shares=400, processed_shares=0),
+            make_position(vault=VAULT_2, owner=OWNER_1, leaf_shares=400, processed_shares=0),
+        ]
+
+        with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
+            await redeem_positions(
+                tree=make_tree(positions),
+                os_token_positions=positions,
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+                dry_run=dry_run,
+            )
+
+        simulated = [
+            call.kwargs['position'].shares_to_redeem
+            for call in mocks['simulate_mock'].await_args_list
+        ]
+        assert simulated == [Wei(400), Wei(200)]
+        assert mocks['submit_mock'].await_count == (0 if dry_run else 2)
+
+    async def test_failed_submission_leaves_queue_to_later_positions(self) -> None:
+        pos1 = make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
+        pos2 = make_position(vault=VAULT_2, owner=OWNER_2, leaf_shares=1000, processed_shares=0)
+
+        with _mock_redeem_positions(withdrawable=Wei(10000), submit_results=[False, True]) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos1, pos2]),
+                os_token_positions=[pos1, pos2],
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert _submitted_position(mocks, 1).shares_to_redeem == Wei(600)
 
 
 # --- Async function tests (with mocks) ---
@@ -714,6 +823,29 @@ class TestProcess:
         assigned = mocks['mock_redeem'].await_args.kwargs['os_token_positions']
         assert [position.index for position in assigned] == [1, 2]
         assert [position.shares_to_redeem for position in assigned] == [Wei(50), Wei(50)]
+
+    async def test_all_positions_passed_with_queue_as_limit(self) -> None:
+        """Positions beyond the queue size are passed on in full, so the queue can be
+        redeemed from them when the first ones are illiquid."""
+        positions = [
+            make_position(
+                vault=VAULT_1, owner=OWNER_1, leaf_shares=100, processed_shares=0, index=0
+            ),
+            make_position(
+                vault=VAULT_2, owner=OWNER_2, leaf_shares=100, processed_shares=40, index=1
+            ),
+        ]
+
+        with _mock_process(positions=positions, mock_assign=False, live_shares=[100, 100]) as mocks:
+            mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(70))
+            mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
+
+            await _redeem_os_token_positions(min_queued_assets=Gwei(0))
+
+        redeem_kwargs = mocks['mock_redeem'].await_args.kwargs
+        assigned = redeem_kwargs['os_token_positions']
+        assert [position.shares_to_redeem for position in assigned] == [Wei(100), Wei(60)]
+        assert redeem_kwargs['queued_shares'] == Wei(70)
 
 
 # --- Helpers ---

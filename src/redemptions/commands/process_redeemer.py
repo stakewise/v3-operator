@@ -299,9 +299,14 @@ async def _redeem_os_token_positions(
         nonce=nonce, block_number=block_number
     )
     logger.info('Assigning shares to redeem')
+    # Assign every position in full: redeem_positions spends the queued shares only on
+    # positions whose vaults can pay, so an illiquid vault early in the list does not
+    # block the liquid ones after it.
     os_token_positions = await assign_shares_to_redeem_at_block(
         positions_with_processed_shares,
-        total_redemption_shares=Wei(queued_shares),
+        total_redemption_shares=Wei(
+            sum(position.unprocessed_shares for position in positions_with_processed_shares)
+        ),
         block_number=block_number,
     )
     if not os_token_positions:
@@ -328,21 +333,26 @@ async def _redeem_os_token_positions(
     await redeem_positions(
         tree=tree,
         os_token_positions=os_token_positions,
+        queued_shares=queued_shares,
         converter=os_token_converter,
         block_number=block_number,
         dry_run=dry_run,
     )
 
 
+# pylint: disable-next=too-many-arguments
 async def redeem_positions(
     tree: PositionsMerkleTree,
     os_token_positions: list[OsTokenPosition],
+    queued_shares: Wei,
     converter: OsTokenConverter,
     block_number: BlockNumber,
     dry_run: bool = False,
 ) -> None:
-    """Redeem positions one by one, applying skips and caps on top of the shares_to_redeem
-    already assigned by assign_shares_to_redeem_at_block:
+    """Redeem positions one by one in list order until ``queued_shares`` are redeemed.
+    Only redeemed shares count towards ``queued_shares``: a skipped or capped position
+    leaves its share of the queue to the next ones. Skips and caps are applied on top of
+    the shares_to_redeem already assigned by assign_shares_to_redeem_at_block:
 
     - Positions on a vault already marked unharvested this round are skipped.
     - A live position with LTV > 1 is skipped.
@@ -356,10 +366,14 @@ async def redeem_positions(
     - A position that fails to simulate or submit is skipped; the rest continue.
     """
     unharvested_vaults: set[ChecksumAddress] = set()
+    remaining_shares = queued_shares
 
     for position in os_token_positions:
+        if remaining_shares <= 0:
+            break
+
         logger.info('Processing position index=%d', position.index)
-        shares_to_redeem = position.shares_to_redeem
+        shares_to_redeem = Wei(min(position.shares_to_redeem, remaining_shares))
 
         if position.vault in unharvested_vaults:
             continue
@@ -419,8 +433,10 @@ async def redeem_positions(
             continue
 
         # In dry-run mode we stop at simulation; otherwise submit the real tx.
-        if not dry_run:
-            await tx_redeem_position(position=position_to_redeem, tree=tree)
+        if not dry_run and not await tx_redeem_position(position=position_to_redeem, tree=tree):
+            continue
+
+        remaining_shares = Wei(remaining_shares - shares_to_redeem)
 
 
 async def _redeem_meta_vault_sub_vaults(
