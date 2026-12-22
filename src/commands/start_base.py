@@ -19,11 +19,12 @@ from src.validators.database import (
     CheckpointCrud,
     NetworkValidatorCrud,
 )
-from src.validators.execution import NetworkValidatorsStartupProcessor
+from src.validators.event_processors import NetworkValidatorsStartupProcessor
+from src.validators.ipfs import load_genesis_validators
 from src.validators.keystores.base import BaseKeystore
 from src.validators.keystores.load import load_keystore
 from src.validators.relayer import RelayerAdapter, create_relayer_adapter
-from src.validators.tasks import ValidatorsTask, load_genesis_validators
+from src.validators.tasks import ValidatorsTask
 from src.validators.typings import DepositData, ValidatorsRegistrationMode
 from src.validators.utils import load_deposit_data
 

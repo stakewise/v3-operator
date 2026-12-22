@@ -85,7 +85,7 @@ class TestFetchVaultValidatorsPublicKeys:
 
         with (
             patch.object(settings.network_config.CHECKPOINTS, 'VAULT_VALIDATORS_IPFS_HASH', ''),
-            patch('src.validators.tasks._fetch_ipfs_dump', AsyncMock()) as fetch_mock,
+            patch('src.validators.tasks.fetch_ipfs_dump', AsyncMock()) as fetch_mock,
             patch_vault_events([event_key]) as events_mock,
         ):
             public_keys = await fetch_vault_validators_public_keys(to_block=BlockNumber(3_600_000))
@@ -116,7 +116,7 @@ def patch_vault_validators_dump(data: bytes, last_block: int = 3_500_000):
             'VAULT_VALIDATORS_LAST_BLOCK',
             BlockNumber(last_block),
         ),
-        patch('src.validators.tasks._fetch_ipfs_dump', AsyncMock(return_value=data)) as fetch_mock,
+        patch('src.validators.tasks.fetch_ipfs_dump', AsyncMock(return_value=data)) as fetch_mock,
     ):
         yield fetch_mock
 

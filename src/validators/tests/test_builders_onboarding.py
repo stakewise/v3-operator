@@ -22,7 +22,7 @@ from src.validators.database import (
 )
 from src.validators.exceptions import ValidatorIndexUnknownError
 from src.validators.tasks import process_validators
-from src.validators.tests.conftest import GLAMSTERDAM_EPOCH
+from src.validators.tests.factories import GLAMSTERDAM_EPOCH
 from src.validators.typings import BuilderDeposit, NetworkValidator
 
 MODULE = 'src.validators.builders_onboarding'

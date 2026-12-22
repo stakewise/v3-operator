@@ -36,11 +36,11 @@ from src.validators.database import (
     NetworkValidatorCrud,
     transaction,
 )
-from src.validators.exceptions import ValidatorIndexUnknownError
-from src.validators.execution import (
+from src.validators.event_processors import (
     get_latest_deposits,
     process_network_validator_event,
 )
+from src.validators.exceptions import ValidatorIndexUnknownError
 from src.validators.typings import NetworkValidator
 
 logger = logging.getLogger(__name__)
