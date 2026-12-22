@@ -9,8 +9,7 @@ from src.validators.database import (
     CheckpointCrud,
     NetworkValidatorCrud,
 )
-
-GLAMSTERDAM_EPOCH = 100
+from src.validators.tests.factories import GLAMSTERDAM_EPOCH
 
 
 @pytest.fixture

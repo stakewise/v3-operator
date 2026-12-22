@@ -12,14 +12,14 @@ from src.validators.database import (
     CheckpointCrud,
     NetworkValidatorCrud,
 )
-from src.validators.execution import (
+from src.validators.event_processors import (
     NetworkValidatorsProcessor,
     _get_network_validators_from_block,
     get_latest_deposits,
 )
 from src.validators.typings import BuilderDeposit, NetworkValidator
 
-MODULE = 'src.validators.execution'
+MODULE = 'src.validators.event_processors'
 BUILDER_CREDS = b'\xb0' + b'\x00' * 31
 COMPOUNDING_CREDS = b'\x02' + b'\x00' * 31
 

@@ -3,7 +3,7 @@ from typing import Sequence, cast
 
 from eth_typing import ChecksumAddress, HexStr
 from multiproof.standard import MultiProof
-from sw_utils import EventScanner, InterruptHandler, IpfsFetchClient, convert_to_mgno
+from sw_utils import EventScanner, InterruptHandler, convert_to_mgno
 from sw_utils.networks import GNO_NETWORKS
 from sw_utils.typings import Bytes32, ProtocolConfig
 from web3 import Web3
@@ -24,19 +24,16 @@ from src.validators.builders_onboarding import (
     is_validator_approvals_blocked,
     resolve_builders_onboarding,
 )
-from src.validators.database import (
-    NetworkValidatorCrud,
-    save_network_validators_with_checkpoint,
-)
+from src.validators.event_processors import NetworkValidatorsProcessor
 from src.validators.exceptions import (
     MissingDepositDataValidatorsException,
     ValidatorIndexUnknownError,
 )
 from src.validators.execution import (
-    NetworkValidatorsProcessor,
     get_validators_from_deposit_data,
     get_withdrawable_assets,
 )
+from src.validators.ipfs import fetch_ipfs_dump
 from src.validators.keystores.base import BaseKeystore
 from src.validators.metrics import update_unused_validator_keys_metric
 from src.validators.register_validators import register_validators
@@ -48,7 +45,6 @@ from src.validators.signing.common import (
 from src.validators.typings import (
     ApprovalRequest,
     DepositData,
-    NetworkValidator,
     Validator,
     ValidatorsRegistrationMode,
 )
@@ -362,33 +358,6 @@ async def create_approval_request(
     return request
 
 
-async def load_genesis_validators() -> None:
-    """
-    Load consensus network validators from the ipfs dump.
-    Used to speed up service startup
-    """
-    checkpoints = settings.network_config.CHECKPOINTS
-    ipfs_hash = checkpoints.GENESIS_VALIDATORS_IPFS_HASH
-    if not (NetworkValidatorCrud().get_last_network_validator() is None and ipfs_hash):
-        return
-
-    data = await _fetch_ipfs_dump(ipfs_hash)
-    genesis_validators: list[NetworkValidator] = []
-    logger.info('Loading genesis validators...')
-    for i in range(0, len(data), 52):
-        genesis_validators.append(
-            NetworkValidator(
-                public_key=Web3.to_hex(data[i + 4 : i + 52]),
-                block_number=BlockNumber(int.from_bytes(data[i : i + 4], 'big')),
-            )
-        )
-
-    save_network_validators_with_checkpoint(
-        genesis_validators, checkpoints.GENESIS_VALIDATORS_LAST_BLOCK
-    )
-    logger.info('Loaded %d genesis validators', len(genesis_validators))
-
-
 async def fetch_vault_validators_public_keys(to_block: BlockNumber) -> list[HexStr]:
     """
     Fetches the public keys of the validators registered in the vault up to `to_block`.
@@ -401,7 +370,7 @@ async def fetch_vault_validators_public_keys(to_block: BlockNumber) -> list[HexS
     public_keys: list[HexStr] = []
     if checkpoints.VAULT_VALIDATORS_IPFS_HASH and checkpoints.VAULT_VALIDATORS_LAST_BLOCK:
         logger.info('Downloading vault validators data from IPFS...')
-        data = await _fetch_ipfs_dump(checkpoints.VAULT_VALIDATORS_IPFS_HASH)
+        data = await fetch_ipfs_dump(checkpoints.VAULT_VALIDATORS_IPFS_HASH)
         public_keys.extend(
             _parse_vault_validators_dump(
                 data, settings.vault, checkpoints.VAULT_VALIDATORS_LAST_BLOCK
@@ -452,12 +421,3 @@ def _parse_vault_validators_dump(
         public_keys.append(Web3.to_hex(bytes(view[offset + 24 : offset + 72])))
 
     return public_keys
-
-
-async def _fetch_ipfs_dump(ipfs_hash: str) -> bytes:
-    ipfs_fetch_client = IpfsFetchClient(
-        ipfs_endpoints=settings.ipfs_fetch_endpoints,
-        timeout=settings.genesis_validators_ipfs_timeout,
-        retry_timeout=settings.genesis_validators_ipfs_retry_timeout,
-    )
-    return await ipfs_fetch_client.fetch_bytes(ipfs_hash)

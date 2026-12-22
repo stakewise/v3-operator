@@ -17,11 +17,11 @@ from src.common.typings import OracleApproval, OraclesApproval
 from src.common.utils import format_error, process_oracles_approvals, warning_verbose
 from src.config.settings import ORACLES_VALIDATORS_TIMEOUT
 from src.validators.database import NetworkValidatorCrud
+from src.validators.event_processors import get_latest_deposits
 from src.validators.exceptions import (
     RegistryRootChangedError,
     ValidatorIndexChangedError,
 )
-from src.validators.execution import get_latest_deposits
 from src.validators.signing.common import encode_tx_validator
 from src.validators.typings import ApprovalRequest, DepositData, Validator
 
