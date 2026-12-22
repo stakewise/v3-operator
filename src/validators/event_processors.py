@@ -27,6 +27,7 @@ from src.validators.database import (
     VaultValidatorCrud,
     save_network_validators_with_checkpoint,
 )
+from src.validators.fork_builders import get_fork_builders
 from src.validators.typings import BuilderDeposit, NetworkValidator, VaultValidator
 
 BUILDER_WITHDRAWAL_PREFIX = b'\xb0'
@@ -138,6 +139,8 @@ async def process_network_validator_events(
 
     A valid 0xB0 deposit made before Glamsterdam is a builder deposit:
     it may become a builder at the fork, see `src.validators.builders_onboarding`.
+    If the builders onboarded at the fork are known, nothing is left to resolve: their deposits
+    are dropped and the others are validators, see `src.validators.fork_builders`.
     After Glamsterdam it is a regular validator deposit.
     """
     parsed_validators = [
@@ -255,19 +258,26 @@ async def _split_builder_deposits(
     Splits valid deposits into validators and builder deposits.
     Runs in the main process: the fork check calls the execution client.
     """
+    fork_builders = get_fork_builders()
     validators: list[NetworkValidator] = []
     builder_deposits: list[BuilderDeposit] = []
     for event, validator in zip(events, parsed_validators):
         if validator is None:
             continue
 
-        if _is_builder_withdrawal_credentials(
-            event['args']['withdrawal_credentials']
-        ) and not await _is_glamsterdam_block(validator.block_number):
-            builder_deposits.append(
-                BuilderDeposit(public_key=validator.public_key, block_number=validator.block_number)
-            )
-            continue
+        if _is_builder_withdrawal_credentials(event['args']['withdrawal_credentials']):
+            if fork_builders is not None:
+                if fork_builders.is_builder_deposit(validator.public_key, validator.block_number):
+                    # Onboarded as a builder at the fork: not a validator, nothing to resolve
+                    continue
+            elif not await _is_glamsterdam_block(validator.block_number):
+                # Pre-fork deposit with an unknown outcome, resolved at the fork
+                builder_deposits.append(
+                    BuilderDeposit(
+                        public_key=validator.public_key, block_number=validator.block_number
+                    )
+                )
+                continue
 
         validators.append(validator)
 
