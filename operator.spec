@@ -5,6 +5,7 @@ from sys import platform
 datas = [
     ('src/common/abi/*', 'src/common/abi/'),
     ('src/common/word_lists/*', 'src/common/word_lists/'),
+    ('src/validators/data/fork_builders/*', 'src/validators/data/fork_builders/'),
     ('./pyproject.toml', '.'),
     ('./GIT_SHA', '.'),
 ]

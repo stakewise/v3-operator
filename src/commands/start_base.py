@@ -20,6 +20,7 @@ from src.validators.database import (
     NetworkValidatorCrud,
 )
 from src.validators.event_processors import NetworkValidatorsStartupProcessor
+from src.validators.fork_builders import apply_fork_builders
 from src.validators.ipfs import load_genesis_validators
 from src.validators.keystores.base import BaseKeystore
 from src.validators.keystores.load import load_keystore
@@ -55,6 +56,9 @@ async def process() -> None:
 
     # load network validators from ipfs dump
     await load_genesis_validators()
+
+    # must run after the dump is loaded and before the validators scan
+    apply_fork_builders()
 
     keystore: BaseKeystore | None = None
     deposit_data: DepositData | None = None

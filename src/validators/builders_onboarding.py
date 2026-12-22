@@ -10,6 +10,9 @@ so until the fork the next validator index is unknown.
   builders saved as validators by older operator versions are removed, approvals are enabled.
   Removal needs the beacon state of the fork slot; without it the resolution fails
   and is retried, approvals stay blocked.
+
+Used only until the operator ships the list of builders onboarded at the fork,
+see `src.validators.fork_builders`.
 """
 
 import logging
