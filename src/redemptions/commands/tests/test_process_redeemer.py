@@ -86,7 +86,9 @@ class TestRedeemPositions:
         withdrawable = Wei(26 * 10**18)
         converter = make_converter(108 * 10**18, 100 * 10**18)
 
-        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+        with _mock_redeem_positions(
+            withdrawable=withdrawable, updated_converter=converter
+        ) as mocks:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
@@ -617,6 +619,160 @@ class TestRedeemPositions:
 
         assert _submitted_position(mocks, 1).shares_to_redeem == Wei(600)
 
+    async def test_only_reached_vaults_are_updated(self) -> None:
+        """The first vault covers the queue, so the later vaults are never updated."""
+        positions = [
+            make_position(vault=vault, owner=OWNER_1, leaf_shares=1000, processed_shares=0)
+            for vault in (VAULT_1, VAULT_2, META_VAULT_1)
+        ]
+
+        with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
+            await redeem_positions(
+                tree=make_tree(positions),
+                os_token_positions=positions,
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['update_state_mock'].assert_awaited_once_with([VAULT_1])
+        assert mocks['submit_mock'].await_count == 1
+
+    async def test_vault_updated_once_for_several_positions(self) -> None:
+        positions = [
+            make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=400, processed_shares=0),
+            make_position(vault=VAULT_1, owner=OWNER_2, leaf_shares=400, processed_shares=0),
+            make_position(vault=VAULT_2, owner=OWNER_1, leaf_shares=400, processed_shares=0),
+        ]
+
+        with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
+            await redeem_positions(
+                tree=make_tree(positions),
+                os_token_positions=positions,
+                queued_shares=Wei(1200),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert [call.args[0] for call in mocks['update_state_mock'].await_args_list] == [
+            [VAULT_1],
+            [VAULT_2],
+        ]
+        assert mocks['submit_mock'].await_count == 3
+
+    async def test_failed_update_skips_vault_and_redeems_from_next(self) -> None:
+        """A vault that is still unharvested after a failed update is skipped for all its
+        positions without aborting the round; the next vault takes the queue."""
+        positions = [
+            make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0),
+            make_position(vault=VAULT_1, owner=OWNER_2, leaf_shares=1000, processed_shares=0),
+            make_position(vault=VAULT_2, owner=OWNER_1, leaf_shares=1000, processed_shares=0),
+        ]
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(10000),
+            state_update_required=lambda vault: vault == VAULT_1,
+            update_side_effect=[False, True],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree(positions),
+                os_token_positions=positions,
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert [call.args[0] for call in mocks['update_state_mock'].await_args_list] == [
+            [VAULT_1],
+            [VAULT_2],
+        ]
+        assert mocks['submit_mock'].await_count == 1
+        submitted = _submitted_position(mocks)
+        assert submitted.vault == VAULT_2
+        assert submitted.shares_to_redeem == Wei(600)
+
+    @pytest.mark.usefixtures('fake_settings')
+    async def test_update_error_does_not_abort_round(self) -> None:
+        """An exception from the vault update is logged; the still-unharvested vault is
+        skipped and the next vault takes the queue."""
+        positions = [
+            make_position(vault=VAULT_1, owner=OWNER_1, leaf_shares=1000, processed_shares=0),
+            make_position(vault=VAULT_2, owner=OWNER_1, leaf_shares=1000, processed_shares=0),
+        ]
+
+        with _mock_redeem_positions(
+            withdrawable=Wei(10000),
+            state_update_required=lambda vault: vault == VAULT_1,
+            update_side_effect=[RuntimeError('rpc down'), True],
+        ) as mocks:
+            await redeem_positions(
+                tree=make_tree(positions),
+                os_token_positions=positions,
+                queued_shares=Wei(600),
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        assert mocks['update_state_mock'].await_count == 2
+        assert mocks['submit_mock'].await_count == 1
+        submitted = _submitted_position(mocks)
+        assert submitted.vault == VAULT_2
+        assert submitted.shares_to_redeem == Wei(600)
+
+    async def test_failed_update_without_required_update_still_redeems(self) -> None:
+        """A vault one rewards update behind does not require a state update, so it is
+        redeemed on its last harvested state even when the update failed."""
+        pos = make_position(processed_shares=500)
+
+        with _mock_redeem_positions(withdrawable=Wei(10000), update_side_effect=[False]) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['update_state_mock'].assert_awaited_once_with([pos.vault])
+        assert mocks['submit_mock'].await_count == 1
+        assert _submitted_position(mocks).shares_to_redeem == Wei(500)
+
+    async def test_dry_run_does_not_update_vaults(self) -> None:
+        pos = make_position(processed_shares=500)
+
+        with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
+                converter=make_converter(100, 100),
+                block_number=BlockNumber(100),
+                dry_run=True,
+            )
+
+        mocks['update_state_mock'].assert_not_awaited()
+        mocks['create_converter_mock'].assert_not_awaited()
+        assert mocks['simulate_mock'].await_count == 1
+
+    async def test_block_number_and_converter_reread_after_update(self) -> None:
+        pos = make_position(vault=VAULT_1, processed_shares=500)
+
+        with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
+            await redeem_positions(
+                tree=make_tree([pos]),
+                os_token_positions=[pos],
+                queued_shares=QUEUED_SHARES,
+                converter=make_converter(110, 100),
+                block_number=BlockNumber(100),
+            )
+
+        mocks['create_converter_mock'].assert_awaited_once_with(BlockNumber(150))
+        assert mocks['get_vault_os_token_position'].await_args.args == (
+            pos,
+            mocks['create_converter_mock'].return_value,
+            BlockNumber(150),
+        )
+
 
 # --- Async function tests (with mocks) ---
 
@@ -762,40 +918,23 @@ class TestProcess:
         # The merkle tree is built from the fetched nonce; leaves use nonce - 1
         assert redeem_call.kwargs['tree'].leaf_nonce == 4
 
-    async def test_converter_refreshed_after_vault_state_update(self) -> None:
-        """The converter passed to redeem_positions is recreated at the block fetched
-        after update_vaults_state, not reused from the start of the round."""
+    async def test_vault_state_not_updated_up_front(self) -> None:
+        """Vault state is updated lazily by redeem_positions, not before it."""
         positions = [make_position(leaf_shares=1000, processed_shares=500, shares_to_redeem=500)]
         initial_converter = make_converter(110, 100)
-        refreshed_converter = make_converter(111, 100)
 
         with _mock_process(positions=positions) as mocks:
             mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(1000))
             mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
-            mocks['mock_create_converter'].side_effect = [initial_converter, refreshed_converter]
+            mocks['mock_create_converter'].side_effect = [initial_converter]
 
             await process(min_queued_assets=Gwei(0))
 
-        assert mocks['mock_create_converter'].await_count == 2
-        assert mocks['mock_create_converter'].await_args_list[1].args == (BlockNumber(101),)
+        mocks['mock_update_state'].assert_not_awaited()
+        mocks['mock_create_converter'].assert_awaited_once()
         redeem_kwargs = mocks['mock_redeem'].await_args.kwargs
-        assert redeem_kwargs['converter'] is refreshed_converter
+        assert redeem_kwargs['converter'] is initial_converter
         assert redeem_kwargs['block_number'] == BlockNumber(101)
-
-    async def test_stale_vault_state_skips_redemption(self) -> None:
-        """A failed vault state update leaves stale withdrawable assets and LTVs,
-        so the redemption pass is skipped until the next interval."""
-        positions = [make_position(leaf_shares=1000, processed_shares=500, shares_to_redeem=500)]
-
-        with _mock_process(positions=positions) as mocks:
-            mocks['mock_redeemer'].queued_shares = AsyncMock(return_value=Wei(1000))
-            mocks['mock_redeemer'].nonce = AsyncMock(return_value=5)
-            mocks['mock_update_state'].return_value = False
-
-            await process(min_queued_assets=Gwei(0))
-
-        mocks['mock_update_state'].assert_awaited_once()
-        mocks['mock_redeem'].assert_not_awaited()
 
     async def test_repaid_position_frees_budget_for_later_positions(self) -> None:
         """A position whose owner has repaid (live shares 0) takes no budget, so the
@@ -867,7 +1006,8 @@ def _mock_startup_checks() -> Generator[None, None, None]:
 def _mock_redeem_positions(
     withdrawable: Wei | AsyncMock | None = None,
     is_meta_vault: bool | Callable[[ChecksumAddress], bool] = False,
-    state_update_required: bool = False,
+    state_update_required: bool | Callable[[ChecksumAddress], bool] = False,
+    update_side_effect: list[bool | Exception] | None = None,
     submit_results: list[bool] | None = None,
     ltv_exceeded: bool = False,
     minted_shares: Wei | list[Wei] | None = None,
@@ -875,6 +1015,7 @@ def _mock_redeem_positions(
     sub_vaults_redemptions: dict[ChecksumAddress, list[SubVaultRedemption]] | None = None,
     redeem_sub_vaults_results: list[BlockNumber | None] | None = None,
     simulate_sub_vaults_results: list[Wei | None] | None = None,
+    updated_converter: OsTokenConverter | None = None,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Mock setup for redeem_positions tests.
 
@@ -898,7 +1039,28 @@ def _mock_redeem_positions(
     tx_redeem_sub_vaults_assets; ``None`` models a failed tx. Defaults to block 200.
     ``simulate_sub_vaults_results`` controls per-call results of
     simulate_redeem_sub_vaults_assets; ``None`` models a revert. Defaults to 1 wei redeemed.
+    ``state_update_required`` may also be a predicate over the vault address.
+    ``update_side_effect`` lists the per-call results of update_vaults_state, an ``Exception``
+    entry being raised; it defaults to always succeeding.
+    After a vault update the block number is read as 150 and the converter is
+    ``updated_converter``, which defaults to a 1:1 converter.
     """
+    is_state_update_required = (
+        state_update_required
+        if callable(state_update_required)
+        else lambda _: state_update_required
+    )
+    update_state_mock = (
+        AsyncMock(side_effect=update_side_effect)
+        if update_side_effect is not None
+        else AsyncMock(return_value=True)
+    )
+    block_number_future: asyncio.Future[BlockNumber] = asyncio.Future()
+    block_number_future.set_result(BlockNumber(150))
+    mock_client = MagicMock()
+    mock_client.eth.block_number = block_number_future
+    create_converter_mock = AsyncMock(return_value=updated_converter or make_converter(100, 100))
+
     if isinstance(withdrawable, AsyncMock):
         get_withdrawable = withdrawable
     else:
@@ -932,8 +1094,12 @@ def _mock_redeem_positions(
         simulate_sub_vaults_mock = AsyncMock(return_value=Wei(1))
     wait_synced = AsyncMock()
 
-    vault_contract = MagicMock()
-    vault_contract.is_state_update_required = AsyncMock(return_value=state_update_required)
+    def make_vault_contract(vault: ChecksumAddress) -> MagicMock:
+        vault_contract = MagicMock()
+        vault_contract.is_state_update_required = AsyncMock(
+            return_value=is_state_update_required(vault)
+        )
+        return vault_contract
 
     ltv = 2.0 if ltv_exceeded else 0.5
     vault_address = faker.eth_address()
@@ -954,6 +1120,9 @@ def _mock_redeem_positions(
         )
 
     with (
+        patch(f'{MODULE}.update_vaults_state', new=update_state_mock),
+        patch(f'{MODULE}.execution_client', new=mock_client),
+        patch(f'{MODULE}.create_os_token_converter', new=create_converter_mock),
         patch(f'{MODULE}.get_withdrawable_assets', new=get_withdrawable),
         patch(f'{MODULE}.is_meta_vault', new=is_meta_vault_mock),
         patch(f'{MODULE}.get_sub_vaults_redemptions', new=get_sub_vaults_redemptions_mock),
@@ -963,7 +1132,7 @@ def _mock_redeem_positions(
             new=simulate_sub_vaults_mock,
         ),
         patch(f'{MODULE}.wait_for_execution_endpoints_synced', new=wait_synced),
-        patch(f'{MODULE}.VaultContract', return_value=vault_contract),
+        patch(f'{MODULE}.VaultContract', side_effect=make_vault_contract),
         patch(
             f'{MODULE}.get_vault_os_token_position',
             new=get_vault_os_token_position_mock,
@@ -979,6 +1148,9 @@ def _mock_redeem_positions(
             'redeem_sub_vaults_mock': redeem_sub_vaults_mock,
             'simulate_sub_vaults_mock': simulate_sub_vaults_mock,
             'wait_synced': wait_synced,
+            'update_state_mock': update_state_mock,
+            'get_vault_os_token_position': get_vault_os_token_position_mock,
+            'create_converter_mock': create_converter_mock,
         }
 
 
