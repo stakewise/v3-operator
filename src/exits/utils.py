@@ -80,7 +80,7 @@ async def send_signature_rotation_request_to_replicas(
     last_error = None
 
     # Shuffling may help if the first endpoint is slower than others
-    replicas = random.sample(replicas, len(replicas))
+    replicas = random.sample(replicas, len(replicas))  # nosec
 
     for endpoint in replicas:
         try:

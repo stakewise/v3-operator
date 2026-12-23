@@ -1,32 +1,36 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 from sys import platform
 
 datas = [
-    ('src/common/abi/*', 'src/common/abi/'),
     ('src/common/word_lists/*', 'src/common/word_lists/'),
     ('src/validators/data/fork_builders/*', 'src/validators/data/fork_builders/'),
     ('./pyproject.toml', '.'),
     ('./GIT_SHA', '.'),
 ]
 
+# Contract wrappers load their ABI relative to their own module (see
+# ContractWrapper._load_abi), so every module that ships an `abi/` directory
+# must be bundled. Collect them all automatically to avoid missing new modules.
+for abi_dir in sorted(Path('src').rglob('abi')):
+    if abi_dir.is_dir():
+        datas.append((abi_dir.as_posix(), abi_dir.as_posix()))
+
 datas += collect_data_files('certifi')
 datas += collect_data_files('coincurve')
 datas += collect_data_files('eth_account')
 datas += collect_data_files('eth_utils')
+datas += collect_data_files('multiformats_config')
+datas += copy_metadata('py_ecc')
 
 block_cipher = None
 
-hiddenimports=['multiaddr.codecs.uint16be', 'multiaddr.codecs.idna', 'pkg_resources.extern']
-
-# tomli
-hiddenimports += [
-    'ddc459050edb75a05942__mypyc',  # MacOS
-    '5bae8a57b5ef85818b48__mypyc',  # Linux (both arm and amd64)
-    '3c22db458360489351e4＿myрус',  # Windows
-    '__future__'
+hiddenimports = [
+    'multiaddr.codecs.uint16be',
+    'multiaddr.codecs.idna',  # multiaddr 0.0.9, renamed to 'domain' in later versions
 ]
-hiddenimports += collect_submodules('tomli')
 
 a = Analysis(
     ['src/main.py'],
@@ -36,7 +40,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=['hooks/hook-ssl.py'],
     excludes=[],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
