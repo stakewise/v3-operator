@@ -1,6 +1,6 @@
 [project]
 name = "v3-operator"
-version = "3.2.1"
+version = "3.2.2"
 description = "StakeWise operator service for registering vault validators"
 authors = [{ name = "StakeWise Labs", email = "info@stakewise.io" }]
 requires-python = ">=3.12,<3.13"
