@@ -377,9 +377,8 @@ async def redeem_positions(
                 await update_vaults_state([position.vault])
             except Exception as e:  # pylint: disable=broad-except
                 error_verbose('Failed to update vault %s: %s', position.vault, format_error(e))
-            # Block number and converter are re-read so the reads below see the fresh state.
+            # Re-read the block number so the reads below see the updated vault state.
             block_number = await execution_client.eth.block_number
-            converter = await create_os_token_converter(block_number)
 
         vault_os_token_position = await get_vault_os_token_position(
             position, converter, block_number
