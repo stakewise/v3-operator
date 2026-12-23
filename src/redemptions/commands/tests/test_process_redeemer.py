@@ -86,7 +86,9 @@ class TestRedeemPositions:
         withdrawable = Wei(26 * 10**18)
         converter = make_converter(108 * 10**18, 100 * 10**18)
 
-        with _mock_redeem_positions(withdrawable=withdrawable) as mocks:
+        with _mock_redeem_positions(
+            withdrawable=withdrawable, updated_converter=converter
+        ) as mocks:
             await redeem_positions(
                 tree=make_tree([position]),
                 os_token_positions=[position],
@@ -749,25 +751,25 @@ class TestRedeemPositions:
             )
 
         mocks['update_state_mock'].assert_not_awaited()
+        mocks['create_converter_mock'].assert_not_awaited()
         assert mocks['simulate_mock'].await_count == 1
 
-    async def test_block_number_reread_after_update(self) -> None:
+    async def test_block_number_and_converter_reread_after_update(self) -> None:
         pos = make_position(vault=VAULT_1, processed_shares=500)
-        converter = make_converter(110, 100)
 
         with _mock_redeem_positions(withdrawable=Wei(10000)) as mocks:
             await redeem_positions(
                 tree=make_tree([pos]),
                 os_token_positions=[pos],
                 queued_shares=QUEUED_SHARES,
-                converter=converter,
+                converter=make_converter(110, 100),
                 block_number=BlockNumber(100),
             )
 
-        mocks['create_converter_mock'].assert_not_awaited()
+        mocks['create_converter_mock'].assert_awaited_once_with(BlockNumber(150))
         assert mocks['get_vault_os_token_position'].await_args.args == (
             pos,
-            converter,
+            mocks['create_converter_mock'].return_value,
             BlockNumber(150),
         )
 
@@ -1013,6 +1015,7 @@ def _mock_redeem_positions(
     sub_vaults_redemptions: dict[ChecksumAddress, list[SubVaultRedemption]] | None = None,
     redeem_sub_vaults_results: list[BlockNumber | None] | None = None,
     simulate_sub_vaults_results: list[Wei | None] | None = None,
+    updated_converter: OsTokenConverter | None = None,
 ) -> Generator[dict[str, MagicMock], None, None]:
     """Mock setup for redeem_positions tests.
 
@@ -1039,7 +1042,8 @@ def _mock_redeem_positions(
     ``state_update_required`` may also be a predicate over the vault address.
     ``update_side_effect`` lists the per-call results of update_vaults_state, an ``Exception``
     entry being raised; it defaults to always succeeding.
-    After a vault update the block number is read as 150.
+    After a vault update the block number is read as 150 and the converter is
+    ``updated_converter``, which defaults to a 1:1 converter.
     """
     is_state_update_required = (
         state_update_required
@@ -1055,7 +1059,7 @@ def _mock_redeem_positions(
     block_number_future.set_result(BlockNumber(150))
     mock_client = MagicMock()
     mock_client.eth.block_number = block_number_future
-    create_converter_mock = AsyncMock()
+    create_converter_mock = AsyncMock(return_value=updated_converter or make_converter(100, 100))
 
     if isinstance(withdrawable, AsyncMock):
         get_withdrawable = withdrawable
