@@ -192,6 +192,15 @@ class CheckpointCrud(_ConnectionCrud):
     def update_network_validators_checkpoint(self, block_number: BlockNumber) -> None:
         self.update_checkpoint(self.CHECKPOINT_NETWORK_VALIDATORS, block_number)
 
+    def rewind_network_validators_checkpoint(self, block_number: BlockNumber) -> None:
+        """Lowers the checkpoint to the block. Never advances or creates it."""
+        with self._connect() as conn:
+            conn.execute(
+                f'UPDATE {self.CHECKPOINTS_TABLE} SET block = MIN(block, :block) '
+                'WHERE name = :name',
+                {'name': self.CHECKPOINT_NETWORK_VALIDATORS, 'block': block_number},
+            )
+
     def setup(self) -> None:
         """Creates tables."""
         with self._connect() as conn:
