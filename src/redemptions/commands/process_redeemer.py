@@ -301,7 +301,7 @@ async def _redeem_os_token_positions(
     logger.info('Assigning shares to redeem')
     # Assign every position in full: redeem_positions spends the queued shares only on
     # positions whose vaults can pay, so an illiquid vault early in the list does not
-    # block the liquid ones after it.
+    # block the liquid ones after it. Vault state is updated lazily inside it.
     os_token_positions = await assign_shares_to_redeem_at_block(
         positions_with_processed_shares,
         total_redemption_shares=Wei(
@@ -312,20 +312,6 @@ async def _redeem_os_token_positions(
     if not os_token_positions:
         logger.info('No redeemable positions found. Skipping to next interval.')
         return
-
-    if not dry_run:
-        # Bring vaults up to date on-chain so withdrawable assets and position LTV
-        # are computed from fresh state rather than skipping unharvested vaults.
-        vaults = list({position.vault for position in os_token_positions})
-        if not await update_vaults_state(vaults=vaults):
-            logger.error('Some vaults were left with stale state. Skipping to next interval.')
-            return
-
-        # Re-fetch the block number so the freshly-updated state is visible downstream.
-        block_number = await execution_client.eth.block_number
-        # Recreate the converter: the osToken rate grows every second, so the snapshot
-        # taken before waiting for updateState receipts is already stale.
-        os_token_converter = await create_os_token_converter(block_number)
 
     # Leaves use `nonce - 1`: setting the positions root increments the
     # on-chain nonce, leaving it one ahead of the nonce baked into the leaves.
@@ -340,7 +326,7 @@ async def _redeem_os_token_positions(
     )
 
 
-# pylint: disable-next=too-many-arguments
+# pylint: disable-next=too-many-arguments,too-many-branches,too-many-locals
 async def redeem_positions(
     tree: PositionsMerkleTree,
     os_token_positions: list[OsTokenPosition],
@@ -354,6 +340,9 @@ async def redeem_positions(
     leaves its share of the queue to the next ones. Skips and caps are applied on top of
     the shares_to_redeem already assigned by assign_shares_to_redeem_at_block:
 
+    - Unless ``dry_run``, a vault is updated on-chain the first time the loop reaches it,
+      so only vaults reached while the queue lasts are harvested. A vault whose update
+      fails is skipped below if it still requires a state update.
     - Positions on a vault already marked unharvested this round are skipped.
     - A live position with LTV > 1 is skipped.
     - shares_to_redeem is capped by the owner's live minted shares.
@@ -366,6 +355,7 @@ async def redeem_positions(
     - A position that fails to simulate or submit is skipped; the rest continue.
     """
     unharvested_vaults: set[ChecksumAddress] = set()
+    updated_vaults: set[ChecksumAddress] = set()
     remaining_shares = queued_shares
 
     for position in os_token_positions:
@@ -377,6 +367,19 @@ async def redeem_positions(
 
         if position.vault in unharvested_vaults:
             continue
+
+        if not dry_run and position.vault not in updated_vaults:
+            updated_vaults.add(position.vault)
+            # The result is ignored: a failed update leaves the vault as it was. If it still
+            # requires a state update, the check below skips it; otherwise it is redeemed on
+            # its last harvested state, which the contracts accept.
+            try:
+                await update_vaults_state([position.vault])
+            except Exception as e:  # pylint: disable=broad-except
+                error_verbose('Failed to update vault %s: %s', position.vault, format_error(e))
+            # Block number and converter are re-read so the reads below see the fresh state.
+            block_number = await execution_client.eth.block_number
+            converter = await create_os_token_converter(block_number)
 
         vault_os_token_position = await get_vault_os_token_position(
             position, converter, block_number
